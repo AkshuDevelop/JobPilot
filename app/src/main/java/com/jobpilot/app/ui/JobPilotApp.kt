@@ -38,6 +38,7 @@ import com.jobpilot.app.core.AppContainer
 import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.db.ReferralEntity
+import com.jobpilot.app.data.model.ApplicantProfile
 import com.jobpilot.app.data.model.DashboardStats
 import com.jobpilot.app.data.model.JobStage
 import com.jobpilot.app.data.model.JobWithApplication
@@ -49,6 +50,7 @@ import com.jobpilot.app.ui.components.AppTab
 import com.jobpilot.app.ui.components.FloatingBottomBar
 import com.jobpilot.app.ui.screens.ApplicationsScreen
 import com.jobpilot.app.ui.screens.HomeScreen
+import com.jobpilot.app.ui.screens.OnboardingScreen
 import com.jobpilot.app.ui.screens.ProfileScreen
 import com.jobpilot.app.ui.screens.ReferralsScreen
 import com.jobpilot.app.ui.sheets.ApiKeysSheet
@@ -69,7 +71,9 @@ fun JobPilotApp(container: AppContainer) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val settings by container.repository.settings.collectAsState(initial = UserSettings())
+    val settingsOrNull by container.repository.settings.collectAsState(initial = null)
+    val settings = settingsOrNull ?: UserSettings()
+    val settingsLoaded = settingsOrNull != null
     val keyVaultStatus by container.repository.keyVaultStatus.collectAsState()
     val jobsWithApps by container.repository.jobsWithApplications.collectAsState(initial = emptyList())
     val referrals by container.repository.referrals.collectAsState(initial = emptyList())
@@ -92,16 +96,18 @@ fun JobPilotApp(container: AppContainer) {
         else runCatching { container.json.decodeFromString<ResumeProfileData>(raw) }.getOrNull()
     }
 
-    val realUserName = remember(resumeProfileData, resumeProfile, keyVaultStatus.gmailEmail) {
+    val realUserName = remember(settings.applicantProfile, resumeProfileData, resumeProfile, keyVaultStatus.gmailEmail) {
         EmailDraftBuilder.resolveRealName(
             resume = resumeProfileData,
             fallbackName = resumeProfile?.fullName.orEmpty(),
-            fallbackEmail = keyVaultStatus.gmailEmail
+            fallbackEmail = keyVaultStatus.gmailEmail,
+            applicantProfile = settings.applicantProfile
         )
     }
 
-    val realUserEmail = remember(resumeProfileData, resumeProfile, keyVaultStatus.gmailEmail) {
-        resumeProfileData?.email?.ifBlank { null }
+    val realUserEmail = remember(settings.applicantProfile, resumeProfileData, resumeProfile, keyVaultStatus.gmailEmail) {
+        settings.applicantProfile.email.ifBlank { null }
+            ?: resumeProfileData?.email?.ifBlank { null }
             ?: resumeProfile?.email?.ifBlank { null }
             ?: keyVaultStatus.gmailEmail
     }
@@ -129,6 +135,7 @@ fun JobPilotApp(container: AppContainer) {
     var showPastePostSheet by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showAssistantSheet by remember { mutableStateOf(false) }
+    var showOnboardingEditor by remember { mutableStateOf(false) }
     var filterState by remember { mutableStateOf(JobFilterState()) }
     var previewItem by remember { mutableStateOf<JobWithApplication?>(null) }
     var smartApplyItem by remember { mutableStateOf<JobWithApplication?>(null) }
@@ -206,7 +213,7 @@ fun JobPilotApp(container: AppContainer) {
         if (tailoringJobId == null) {
             tailoringJobId = job.id
             scope.launch {
-                container.tailoringPipeline.tailorJob(job)
+                container.tailoringPipeline.tailorJob(job, settings.applicantProfile)
                     .onSuccess {
                         val updated = container.repository.getJobWithApplication(job.id)
                         if (updated != null) {
@@ -266,6 +273,55 @@ fun JobPilotApp(container: AppContainer) {
     }
 
     JobPilotTheme(appearanceMode = settings.appearanceMode) {
+        if (!settingsLoaded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(JobPilotTheme.colors.canvas)
+            )
+            return@JobPilotTheme
+        }
+
+        val showOnboarding = !settings.onboardingCompleted || showOnboardingEditor
+        if (showOnboarding) {
+            val prefill = remember(settings.applicantProfile, resumeProfileData, resumeProfile) {
+                val base = settings.applicantProfile
+                val edu = resumeProfileData?.education?.firstOrNull()
+                base.copy(
+                    fullName = base.fullName.ifBlank { resumeProfileData?.fullName.orEmpty().ifBlank { resumeProfile?.fullName.orEmpty() } },
+                    email = base.email.ifBlank { resumeProfileData?.email.orEmpty().ifBlank { resumeProfile?.email.orEmpty() } },
+                    phone = base.phone.ifBlank { resumeProfileData?.phone.orEmpty().ifBlank { resumeProfile?.phone.orEmpty() } },
+                    currentLocation = base.currentLocation.ifBlank { resumeProfileData?.location.orEmpty().ifBlank { resumeProfile?.location.orEmpty() } },
+                    linkedInUrl = base.linkedInUrl.ifBlank { resumeProfileData?.linkedIn.orEmpty().ifBlank { resumeProfile?.linkedInUrl.orEmpty() } },
+                    githubUrl = base.githubUrl.ifBlank { resumeProfileData?.github.orEmpty().ifBlank { resumeProfile?.githubUrl.orEmpty() } },
+                    portfolioUrl = base.portfolioUrl.ifBlank { resumeProfileData?.portfolio.orEmpty().ifBlank { resumeProfile?.portfolioUrl.orEmpty() } },
+                    college = base.college.ifBlank { edu?.institution.orEmpty() },
+                    degree = base.degree.ifBlank { edu?.degree.orEmpty() },
+                    graduationYear = base.graduationYear.ifBlank { edu?.dateRange.orEmpty() },
+                    cgpa = base.cgpa.ifBlank { edu?.gpa.orEmpty() }
+                )
+            }
+            OnboardingScreen(
+                initialProfile = prefill,
+                isEditMode = settings.onboardingCompleted,
+                isUploadingResume = isUploadingResume,
+                onUploadResumePdf = {
+                    pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                },
+                onSave = { savedProfile ->
+                    scope.launch {
+                        container.repository.saveApplicantProfile(savedProfile, markOnboardingComplete = true)
+                        showOnboardingEditor = false
+                        showToast("Profile saved for Smart Apply & PDFs")
+                    }
+                },
+                onClose = if (settings.onboardingCompleted) {
+                    { showOnboardingEditor = false }
+                } else null
+            )
+            return@JobPilotTheme
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -459,6 +515,7 @@ fun JobPilotApp(container: AppContainer) {
                             scope.launch { container.preferences.setTargetRoles(roles) }
                         },
                         onOpenApiKeys = { showApiKeysSheet = true },
+                        onEditAutofillProfile = { showOnboardingEditor = true },
                         onUploadResume = {
                             pdfPickerLauncher.launch(arrayOf("application/pdf"))
                         },
@@ -512,13 +569,14 @@ fun JobPilotApp(container: AppContainer) {
             SmartApplySheet(
                 job = job,
                 existingApplication = item.application,
+                applicantProfile = settings.applicantProfile,
                 resumeProfileData = resumeProfileData,
                 userDisplayName = realUserName,
                 userEmail = realUserEmail,
                 isSendingEmail = sendingApplicationId == item.application?.id,
                 onDismiss = { smartApplyItem = null },
                 onEnsureTailored = { targetJob ->
-                    container.tailoringPipeline.ensureTailoredApplication(targetJob)
+                    container.tailoringPipeline.ensureTailoredApplication(targetJob, settings.applicantProfile)
                 },
                 onBuildAutofill = { fields ->
                     val profile = container.repository.getParsedResumeProfile()

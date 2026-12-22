@@ -10,10 +10,13 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.jobpilot.app.data.model.AppearanceMode
+import com.jobpilot.app.data.model.ApplicantProfile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -31,7 +34,9 @@ data class UserSettings(
     val lastEmailResetDay: String = currentDayString(),
     val autoScanEnabled: Boolean = true,
     val targetRoles: String = DEFAULT_TARGET_ROLES,
-    val minMatchScore: Int = DEFAULT_MIN_MATCH_SCORE
+    val minMatchScore: Int = DEFAULT_MIN_MATCH_SCORE,
+    val onboardingCompleted: Boolean = false,
+    val applicantProfile: ApplicantProfile = ApplicantProfile()
 ) {
     companion object {
         const val DEFAULT_DAILY_EMAIL_CAP = 25
@@ -72,6 +77,14 @@ class AppPreferences(private val context: Context) {
                 rawModel
             }
 
+            val profileJson = prefs[KEY_APPLICANT_PROFILE_JSON].orEmpty()
+            val applicantProfile = if (profileJson.isNotBlank()) {
+                runCatching { profileCodec.decodeFromString<ApplicantProfile>(profileJson) }
+                    .getOrDefault(ApplicantProfile())
+            } else {
+                ApplicantProfile()
+            }
+
             UserSettings(
                 appearanceMode = AppearanceMode.fromString(prefs[KEY_APPEARANCE_MODE]),
                 preferredLocations = prefs[KEY_PREFERRED_LOCATIONS]?.takeIf { it.isNotBlank() }
@@ -85,7 +98,9 @@ class AppPreferences(private val context: Context) {
                 autoScanEnabled = prefs[KEY_AUTO_SCAN_ENABLED] ?: true,
                 targetRoles = prefs[KEY_TARGET_ROLES]?.takeIf { it.isNotBlank() }
                     ?: UserSettings.DEFAULT_TARGET_ROLES,
-                minMatchScore = (prefs[KEY_MIN_MATCH_SCORE] ?: UserSettings.DEFAULT_MIN_MATCH_SCORE).coerceIn(0, 100)
+                minMatchScore = (prefs[KEY_MIN_MATCH_SCORE] ?: UserSettings.DEFAULT_MIN_MATCH_SCORE).coerceIn(0, 100),
+                onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
+                applicantProfile = applicantProfile
             )
         }
 
@@ -134,6 +149,15 @@ class AppPreferences(private val context: Context) {
         dataStore.edit { it[KEY_MIN_MATCH_SCORE] = score.coerceIn(0, 100) }
     }
 
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        dataStore.edit { it[KEY_ONBOARDING_COMPLETED] = completed }
+    }
+
+    suspend fun setApplicantProfile(profile: ApplicantProfile) {
+        val encoded = profileCodec.encodeToString(profile)
+        dataStore.edit { it[KEY_APPLICANT_PROFILE_JSON] = encoded }
+    }
+
     /**
      * Increments the daily sent email counter, automatically resetting to 1
      * if the local calendar day has rolled over.
@@ -173,5 +197,13 @@ class AppPreferences(private val context: Context) {
         private val KEY_AUTO_SCAN_ENABLED = booleanPreferencesKey("auto_scan_enabled")
         private val KEY_TARGET_ROLES = stringPreferencesKey("target_roles")
         private val KEY_MIN_MATCH_SCORE = intPreferencesKey("min_match_score")
+        private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        private val KEY_APPLICANT_PROFILE_JSON = stringPreferencesKey("applicant_profile_json")
+
+        private val profileCodec = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            encodeDefaults = true
+        }
     }
 }

@@ -25,11 +25,111 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.jobpilot.app.data.db.JobEntity
+import com.jobpilot.app.data.model.ApplicantProfile
+import com.jobpilot.app.data.model.ResumeProfileData
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * Pure Kotlin helper that builds a rich, synonym-dense field map from [ApplicantProfile]
+ * and [ResumeProfileData] for Smart Apply autofill. Never outputs placeholder `"Your Name"`.
+ */
+object SmartApplyAutofillHelper {
+
+    fun buildRichFieldMap(
+        profile: ApplicantProfile,
+        resume: ResumeProfileData?,
+        job: JobEntity?
+    ): Map<String, String> {
+        val map = linkedMapOf<String, String>()
+
+        fun putAll(value: String, vararg keys: String) {
+            val clean = value.trim()
+            if (clean.isBlank() || clean.equals("Your Name", ignoreCase = true)) return
+            keys.forEach { key -> map[key] = clean }
+        }
+
+        val fullName = EmailDraftBuilder.resolveRealName(
+            resume = resume,
+            fallbackName = "",
+            fallbackEmail = profile.email.ifBlank { resume?.email.orEmpty() },
+            applicantProfile = profile
+        ).takeUnless { it == "Candidate" }.orEmpty()
+
+        val nameParts = fullName.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val firstName = profile.firstName.trim().ifBlank { nameParts.firstOrNull().orEmpty() }
+        val lastName = profile.lastName.trim().ifBlank {
+            if (nameParts.size > 1) nameParts.drop(1).joinToString(" ") else ""
+        }
+
+        val email = profile.email.trim().ifBlank { resume?.email.orEmpty().trim() }
+        val phone = profile.phone.trim().ifBlank { resume?.phone.orEmpty().trim() }
+        val location = profile.currentLocation.trim().ifBlank { resume?.location.orEmpty().trim() }
+        val linkedIn = profile.linkedInUrl.trim().ifBlank { resume?.linkedIn.orEmpty().trim() }
+        val github = profile.githubUrl.trim().ifBlank { resume?.github.orEmpty().trim() }
+        val portfolio = profile.portfolioUrl.trim().ifBlank { resume?.portfolio.orEmpty().trim() }
+
+        val firstEdu = resume?.education?.firstOrNull()
+        val college = profile.college.trim().ifBlank { firstEdu?.institution.orEmpty().trim() }
+        val degree = profile.degree.trim().ifBlank { firstEdu?.degree.orEmpty().trim() }
+        val branch = profile.branch.trim()
+        val gradYear = profile.graduationYear.trim().ifBlank { firstEdu?.dateRange.orEmpty().trim() }
+        val cgpa = profile.cgpa.trim().ifBlank { firstEdu?.gpa.orEmpty().trim() }
+
+        val skills = profile.skillsSummary.trim().ifBlank {
+            resume?.skills.orEmpty().joinToString(", ") { it.skills }.trim()
+        }
+
+        val bioPitch = profile.bioPitch.trim().ifBlank {
+            resume?.summary.orEmpty().trim()
+        }.ifBlank {
+            if (job != null && skills.isNotBlank()) {
+                "Building software with $skills and excited to contribute to ${job.title} at ${job.company.ifBlank { "your team" }}."
+            } else {
+                ""
+            }
+        }
+
+        putAll(fullName, "full name", "fullname", "name", "candidate name", "applicant name", "legal name")
+        putAll(firstName, "first name", "firstname", "given name", "fname")
+        putAll(lastName, "last name", "lastname", "surname", "family name", "lname")
+        putAll(email, "email", "email address", "e mail", "mail", "contact email")
+        putAll(phone, "phone", "phone number", "mobile", "mobile number", "contact number", "whatsapp", "tel")
+        putAll(location, "location", "city", "current location", "current city", "address", "residing")
+
+        putAll(linkedIn, "linkedin", "linkedin url", "linkedin profile", "linked in")
+        putAll(github, "github", "github url", "github profile", "git hub", "code profile")
+        putAll(portfolio, "portfolio", "website", "personal website", "portfolio url", "blog", "personal link")
+
+        putAll(college, "college", "college name", "university", "institute", "institution", "school name", "alma mater")
+        putAll(degree, "degree", "qualification", "education", "course", "program")
+        putAll(branch, "branch", "major", "specialization", "stream", "department", "field of study")
+        putAll(gradYear, "graduation year", "grad year", "year of passing", "passing year", "batch", "expected graduation")
+        putAll(cgpa, "cgpa", "gpa", "college gpa", "cumulative gpa", "current cgpa", "aggregate", "score")
+
+        putAll(profile.twelfthSchool, "12th school", "hsc school", "class xii school", "high school", "senior secondary school")
+        putAll(profile.twelfthPercentage, "12th percentage", "12th marks", "12th", "hsc", "class xii", "class 12", "intermediate", "higher secondary")
+        putAll(profile.tenthSchool, "10th school", "ssc school", "class x school", "secondary school")
+        putAll(profile.tenthPercentage, "10th percentage", "10th marks", "10th", "ssc", "class x", "class 10", "matriculation")
+
+        putAll(profile.currentRole, "current role", "current title", "headline", "designation", "occupation", "job title")
+        putAll(profile.yearsExperience, "years of experience", "experience", "total experience", "yoe", "work experience")
+        putAll(profile.availability, "availability", "notice period", "when can you join", "start date", "joining")
+        putAll(profile.willingToRelocate, "relocate", "willing to relocate", "relocation", "open to relocate")
+        putAll(profile.workAuthorization, "work authorization", "authorized to work", "citizen", "citizenship", "visa", "sponsorship")
+        putAll(profile.expectedCtcOrStipend, "expected ctc", "expected stipend", "expected salary", "compensation", "ctc", "stipend", "salary expectation")
+        putAll(skills, "skills", "technical skills", "tech stack", "programming languages", "key skills")
+        putAll(bioPitch, "bio", "about", "about you", "summary", "pitch", "cover letter", "why should we hire", "tell us about yourself", "why do you want")
+
+        return map
+    }
+}
+
+/**
  * Controller exposing safe JS form-field scanning & autofill for [SmartApplyWebView].
+ * Walks both `document` and open `shadowRoot`s, supports React/Next.js/Vue/Google Forms,
+ * `<select>`, `contenteditable`, and radio buttons (Yes/No questions).
  * NEVER auto-clicks Submit — the user always reviews filled fields and taps Submit.
  */
 @Stable
@@ -60,8 +160,8 @@ class SmartApplyController {
     }
 
     /**
-     * Scans visible `<input>`, `<textarea>`, and `<select>` fields inside the current page
-     * and returns human-readable field keys/labels.
+     * Scans visible `<input>`, `<textarea>`, `<select>`, `contenteditable`, and radio fields
+     * across both light DOM and open shadow DOMs.
      */
     fun scanFields(onResult: (List<String>) -> Unit) {
         val wv = webView ?: run {
@@ -75,8 +175,8 @@ class SmartApplyController {
     }
 
     /**
-     * Fills matching form fields and dispatches `input` + `change` events (React/Vue/Google Forms friendly).
-     * Never triggers form submission or clicks Submit buttons.
+     * Fills matching form fields, resets React `_valueTracker`, and dispatches
+     * `input`, `change`, and `blur` events. Never triggers form submission.
      */
     fun autofill(values: Map<String, String>, onDone: (Int) -> Unit) {
         val wv = webView ?: run {
@@ -98,7 +198,6 @@ class SmartApplyController {
     private fun parseJsStringArray(raw: String?): List<String> {
         if (raw.isNullOrBlank() || raw == "null") return emptyList()
         return runCatching {
-            // evaluateJavascript returns a JSON-encoded string when JS returns JSON.stringify(...)
             val decoded = if (raw.startsWith("\"")) JSONObject("{\"v\":$raw}").getString("v") else raw
             val arr = JSONArray(decoded)
             List(arr.length()) { i -> arr.optString(i) }.filter { it.isNotBlank() }
@@ -110,63 +209,138 @@ class SmartApplyController {
             (function() {
               const map = $jsonMapLiteral;
               const norm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-              const entries = Object.entries(map).map(([k, v]) => [norm(k), String(v)]);
+              const entries = Object.entries(map)
+                .map(([k, v]) => [norm(k), String(v).trim()])
+                .filter(([k, v]) => k && v)
+                .sort((a, b) => b[0].length - a[0].length);
               let filled = 0;
 
+              const collectEls = (root, selector, out) => {
+                if (!root || !root.querySelectorAll) return;
+                root.querySelectorAll(selector).forEach(el => out.push(el));
+                root.querySelectorAll('*').forEach(node => {
+                  if (node.shadowRoot) collectEls(node.shadowRoot, selector, out);
+                });
+              };
+
+              const getFieldLabel = (el) => {
+                const parts = [];
+                if (el.id) {
+                  const lbl = document.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
+                  if (lbl) parts.push(lbl.innerText || lbl.textContent);
+                }
+                const parentLabel = el.closest && el.closest('label');
+                if (parentLabel) parts.push(parentLabel.innerText || parentLabel.textContent);
+                const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
+                if (labelledBy) {
+                  labelledBy.split(/\s+/).forEach(id => {
+                    const node = document.getElementById(id);
+                    if (node) parts.push(node.innerText || node.textContent);
+                  });
+                }
+                const formItem = el.closest && el.closest('[role="listitem"], .freebirdFormviewerViewNumberedItemContainer, [data-params]');
+                if (formItem) {
+                  const heading = formItem.querySelector('[role="heading"]');
+                  if (heading) parts.push(heading.innerText || heading.textContent);
+                  const dp = formItem.getAttribute && formItem.getAttribute('data-params');
+                  if (dp) parts.push(dp);
+                }
+                if (el.getAttribute) {
+                  parts.push(el.getAttribute('aria-label') || '');
+                  parts.push(el.getAttribute('placeholder') || '');
+                  parts.push(el.getAttribute('autocomplete') || '');
+                  parts.push(el.getAttribute('data-testid') || '');
+                }
+                parts.push(el.name || '');
+                parts.push(el.id || '');
+                return norm(parts.join(' '));
+              };
+
               const setNativeValue = (el, val) => {
+                const lastVal = el.value;
                 const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
                 const desc = Object.getOwnPropertyDescriptor(proto, 'value');
                 if (desc && desc.set) desc.set.call(el, val);
                 else el.value = val;
+                const tracker = el._valueTracker;
+                if (tracker) tracker.setValue(lastVal);
                 el.dispatchEvent(new Event('input', { bubbles: true }));
                 el.dispatchEvent(new Event('change', { bubbles: true }));
+                el.dispatchEvent(new Event('blur', { bubbles: true }));
               };
 
-              const getFieldLabel = (el) => {
-                let text = '';
-                if (el.id) {
-                  const lbl = document.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
-                  if (lbl) text += ' ' + lbl.innerText;
-                }
-                const parentLabel = el.closest('label');
-                if (parentLabel) text += ' ' + parentLabel.innerText;
-                text += ' ' + (el.getAttribute('aria-label') || '');
-                text += ' ' + (el.getAttribute('placeholder') || '');
-                text += ' ' + (el.name || '');
-                text += ' ' + (el.id || '');
-                const formItem = el.closest('[role="listitem"]');
-                if (formItem) {
-                  const heading = formItem.querySelector('[role="heading"]');
-                  if (heading) text += ' ' + heading.innerText;
-                }
-                return norm(text);
+              const scoreMatch = (label, key) => {
+                if (!label || !key) return 0;
+                if (label === key) return 100 + key.length;
+                if (label.split(' ').includes(key)) return 80 + key.length;
+                if (label.includes(key)) return 60 + key.length;
+                if (key.length >= 4 && key.includes(label) && label.length >= 4) return 40 + label.length;
+                return 0;
               };
 
-              const els = document.querySelectorAll('input, textarea, select');
+              const findBestValue = (label) => {
+                let bestScore = 0;
+                let bestVal = null;
+                for (const [k, v] of entries) {
+                  const s = scoreMatch(label, k);
+                  if (s > bestScore) {
+                    bestScore = s;
+                    bestVal = v;
+                  }
+                }
+                return bestScore >= 44 ? bestVal : null;
+              };
+
+              const els = [];
+              collectEls(document, 'input, textarea, select, [contenteditable="true"], [role="radio"]', els);
+
               els.forEach((el) => {
+                const role = (el.getAttribute && el.getAttribute('role') || '').toLowerCase();
                 const type = (el.type || '').toLowerCase();
                 if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'file' || type === 'password' || el.disabled) {
                   return;
                 }
-                const label = getFieldLabel(el);
-                if (!label) return;
-                for (const [k, v] of entries) {
-                  if (!k || !v) continue;
-                  if (label.includes(k) || k.includes(label)) {
-                    if (el.tagName === 'SELECT') {
-                      const opts = Array.from(el.options);
-                      const match = opts.find(o => norm(o.text).includes(norm(v)) || norm(o.value).includes(norm(v)));
-                      if (match) {
-                        el.value = match.value;
-                        el.dispatchEvent(new Event('change', { bubbles: true }));
-                        filled++;
-                      }
-                    } else {
-                      setNativeValue(el, v);
+                if (role === 'radio' || type === 'radio') {
+                  const qLabel = getFieldLabel(el);
+                  const optText = norm((el.getAttribute && el.getAttribute('aria-label')) || el.value || el.innerText || '');
+                  const target = findBestValue(qLabel);
+                  if (target && optText && (optText === norm(target) || optText.startsWith(norm(target)))) {
+                    if (el.getAttribute && el.getAttribute('aria-checked') !== 'true') {
+                      el.click();
+                      filled++;
+                    } else if (type === 'radio' && !el.checked) {
+                      el.click();
                       filled++;
                     }
-                    break;
                   }
+                  return;
+                }
+
+                const label = getFieldLabel(el);
+                const val = findBestValue(label);
+                if (!val) return;
+
+                if (el.tagName === 'SELECT') {
+                  const nv = norm(val);
+                  const opts = Array.from(el.options || []);
+                  const match = opts.find(o => norm(o.text) === nv || norm(o.value) === nv) ||
+                                opts.find(o => norm(o.text).includes(nv) || norm(o.value).includes(nv));
+                  if (match) {
+                    el.value = match.value;
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    el.dispatchEvent(new Event('blur', { bubbles: true }));
+                    filled++;
+                  }
+                } else if (el.getAttribute && el.getAttribute('contenteditable') === 'true') {
+                  el.focus();
+                  el.innerText = val;
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                  el.dispatchEvent(new Event('blur', { bubbles: true }));
+                  filled++;
+                } else {
+                  setNativeValue(el, val);
+                  filled++;
                 }
               });
               return filled;
@@ -179,7 +353,15 @@ class SmartApplyController {
             (function() {
               const out = [];
               const seen = new Set();
-              const els = document.querySelectorAll('input, textarea, select');
+              const collectEls = (root, selector, arr) => {
+                if (!root || !root.querySelectorAll) return;
+                root.querySelectorAll(selector).forEach(el => arr.push(el));
+                root.querySelectorAll('*').forEach(node => {
+                  if (node.shadowRoot) collectEls(node.shadowRoot, selector, arr);
+                });
+              };
+              const els = [];
+              collectEls(document, 'input, textarea, select, [contenteditable="true"]', els);
               els.forEach((el) => {
                 const type = (el.type || '').toLowerCase();
                 if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'file' || type === 'password' || el.disabled) {
@@ -188,23 +370,32 @@ class SmartApplyController {
                 let label = '';
                 if (el.id) {
                   const lbl = document.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
-                  if (lbl) label = lbl.innerText;
+                  if (lbl) label = lbl.innerText || lbl.textContent;
                 }
                 if (!label) {
-                  const formItem = el.closest('[role="listitem"]');
-                  if (formItem) {
-                    const heading = formItem.querySelector('[role="heading"]');
-                    if (heading) label = heading.innerText;
+                  const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
+                  if (labelledBy) {
+                    const first = document.getElementById(labelledBy.split(/\s+/)[0]);
+                    if (first) label = first.innerText || first.textContent;
                   }
                 }
-                if (!label) label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || el.id || '';
-                const clean = label.replace(/\s+/g, ' ').trim();
+                if (!label) {
+                  const formItem = el.closest && el.closest('[role="listitem"], [data-params]');
+                  if (formItem) {
+                    const heading = formItem.querySelector('[role="heading"]');
+                    if (heading) label = heading.innerText || heading.textContent;
+                  }
+                }
+                if (!label) {
+                  label = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('autocomplete'))) || el.name || el.id || '';
+                }
+                const clean = (label || '').replace(/\s+/g, ' ').trim();
                 if (clean && !seen.has(clean)) {
                   seen.add(clean);
                   out.push(clean.slice(0, 80));
                 }
               });
-              return JSON.stringify(out.slice(0, 30));
+              return JSON.stringify(out.slice(0, 35));
             })();
         """.trimIndent()
     }

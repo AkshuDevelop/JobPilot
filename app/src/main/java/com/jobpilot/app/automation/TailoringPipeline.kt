@@ -3,6 +3,8 @@ package com.jobpilot.app.automation
 import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.db.ReferralEntity
+import com.jobpilot.app.data.model.ApplicantProfile
+import com.jobpilot.app.data.model.EducationEntry
 import com.jobpilot.app.data.model.JobStage
 import com.jobpilot.app.data.model.ReferralStatus
 import com.jobpilot.app.data.model.ResumeProfileData
@@ -16,7 +18,7 @@ import java.io.File
 
 /**
  * Orchestrates the full end-to-end tailoring workflow for a single job:
- * 1. Load cached Master Resume from Room.
+ * 1. Load cached Master Resume from Room and merge [ApplicantProfile] fields if provided.
  * 2. Check 7-day cached keyword benchmark (or run 1 Serper benchmark call if key set).
  * 3. Execute ONE single structured Gemini call (scoring + tailoring + red flags + email/referral draft).
  * 4. Build an ATS-proof 1-page PDF on device with exact trimming log.
@@ -33,7 +35,10 @@ class TailoringPipeline(
      * One-tap Smart Apply helper: returns the existing tailored [ApplicationEntity] immediately
      * if its PDF file is already present on disk, otherwise runs [tailorJob] automatically.
      */
-    suspend fun ensureTailoredApplication(job: JobEntity): Result<ApplicationEntity> =
+    suspend fun ensureTailoredApplication(
+        job: JobEntity,
+        applicantProfile: ApplicantProfile? = null
+    ): Result<ApplicationEntity> =
         withContext(Dispatchers.IO) {
             val existing = repository.getApplicationByJobId(job.id)
             if (existing != null &&
@@ -42,10 +47,13 @@ class TailoringPipeline(
             ) {
                 return@withContext Result.success(existing)
             }
-            tailorJob(job)
+            tailorJob(job, applicantProfile)
         }
 
-    suspend fun tailorJob(job: JobEntity): Result<ApplicationEntity> = withContext(Dispatchers.IO) {
+    suspend fun tailorJob(
+        job: JobEntity,
+        applicantProfile: ApplicantProfile? = null
+    ): Result<ApplicationEntity> = withContext(Dispatchers.IO) {
         val profileEntity = repository.resumeProfile.firstOrNull()
             ?: return@withContext Result.failure(
                 IllegalStateException(
@@ -53,7 +61,7 @@ class TailoringPipeline(
                 )
             )
 
-        val masterResume = runCatching {
+        val baseResume = runCatching {
             json.decodeFromString<ResumeProfileData>(profileEntity.parsedJson)
         }.getOrElse {
             ResumeProfileData(
@@ -67,10 +75,14 @@ class TailoringPipeline(
             )
         }
 
+        // Merge real ApplicantProfile fields (name, email, phone, location, links, college, CGPA) before Gemini
+        val masterResume = mergeApplicantProfile(baseResume, applicantProfile)
+
         val realName = EmailDraftBuilder.resolveRealName(
-            masterResume,
-            profileEntity.fullName,
-            profileEntity.email
+            resume = masterResume,
+            fallbackName = profileEntity.fullName,
+            fallbackEmail = profileEntity.email,
+            applicantProfile = applicantProfile
         )
         val realEmail = masterResume.email.trim().ifBlank { profileEntity.email.trim() }
 
@@ -81,14 +93,14 @@ class TailoringPipeline(
         val eval = geminiClient.evaluateAndTailorJob(
             job = job,
             masterResume = masterResume.copy(
-                fullName = if (realName != "Your Name") realName else masterResume.fullName,
+                fullName = if (realName != "Candidate") realName else masterResume.fullName,
                 email = realEmail
             ),
             benchmarkContext = benchmark.contextText
         ).getOrElse { return@withContext Result.failure(it) }
 
         val safeTailoredResume = eval.tailoredResume.copy(
-            fullName = if (realName != "Your Name") realName else eval.tailoredResume.fullName,
+            fullName = if (realName != "Candidate") realName else eval.tailoredResume.fullName,
             email = realEmail.ifBlank { eval.tailoredResume.email }
         )
 
@@ -101,7 +113,8 @@ class TailoringPipeline(
             job = job,
             resume = masterResume,
             fallbackName = realName,
-            fallbackEmail = realEmail
+            fallbackEmail = realEmail,
+            applicantProfile = applicantProfile
         )
         val finalEmailSubject = eval.emailSubject.ifBlank { fallbackEmailSubj }
         val finalEmailBody = eval.emailBody.ifBlank { fallbackEmailBody }
@@ -173,5 +186,40 @@ class TailoringPipeline(
         }
 
         Result.success(savedApplication)
+    }
+
+    private fun mergeApplicantProfile(
+        resume: ResumeProfileData,
+        profile: ApplicantProfile?
+    ): ResumeProfileData {
+        if (profile == null) return resume
+        val mergedEdu = if (resume.education.isEmpty() && profile.college.isNotBlank()) {
+            listOf(
+                EducationEntry(
+                    institution = profile.college.trim(),
+                    degree = listOf(profile.degree.trim(), profile.branch.trim()).filter { it.isNotBlank() }.joinToString(" in "),
+                    location = profile.currentLocation.trim(),
+                    dateRange = profile.graduationYear.trim(),
+                    gpa = profile.cgpa.trim()
+                )
+            )
+        } else if (resume.education.isNotEmpty() && profile.cgpa.isNotBlank()) {
+            resume.education.mapIndexed { idx, entry ->
+                if (idx == 0 && entry.gpa.isBlank()) entry.copy(gpa = profile.cgpa.trim()) else entry
+            }
+        } else {
+            resume.education
+        }
+
+        return resume.copy(
+            fullName = profile.fullName.trim().ifBlank { resume.fullName },
+            email = profile.email.trim().ifBlank { resume.email },
+            phone = profile.phone.trim().ifBlank { resume.phone },
+            location = profile.currentLocation.trim().ifBlank { resume.location },
+            linkedIn = profile.linkedInUrl.trim().ifBlank { resume.linkedIn },
+            github = profile.githubUrl.trim().ifBlank { resume.github },
+            portfolio = profile.portfolioUrl.trim().ifBlank { resume.portfolio },
+            education = mergedEdu
+        )
     }
 }

@@ -2,6 +2,16 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.6.0] - 2026-12-22
+
+### Added
+- **First-Run Onboarding Wizard (`OnboardingScreen`)**: 3-step setup flow (Identity & Links with optional Master Resume upload, Education & Marks including CGPA / 12th / 10th, and Work & Application Q&A) stored non-destructively in DataStore (`ApplicantProfile`) and editable anytime from **Profile -> Personal & Autofill Profile**.
+- **System PDF Viewer Integration (`PdfViewerHelper`)**: Opens tailored PDFs in the phone's default PDF viewer via `FileProvider` from **`Open PDF`** buttons in `TailoredPdfSheet`, `ApplicationsScreen`, and clickable PDF chips inside `SmartApplySheet`.
+- **Upgraded Smart Apply Autofill (`SmartApplyAutofillHelper` + `SmartApplyWebView`)**: Walks `document` and open `shadowRoot`s, reads `aria-labelledby` / Google Forms `data-params` / headings, resets React's `_valueTracker`, supports `<select>` / `contenteditable` / radio Yes-No answers, and runs immediate rich synonym mapping plus optional Gemini AI second-pass fill.
+
+### Fixed
+- **Eliminated `"Your Name"` / `"Your_Name_..."` Placeholders**: `EmailDraftBuilder`, `TailoringPipeline`, and `AtsPdfBuilder` now prioritize `ApplicantProfile` -> `ResumeProfileData` -> email-derived name (and fall back cleanly to `"Candidate"` for PDF filenames).
+
 ## [0.5.0] - 2026-12-22
 
 ### Fixed

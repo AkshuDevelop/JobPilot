@@ -52,11 +52,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.jobpilot.app.automation.EmailDraftBuilder
+import com.jobpilot.app.automation.PdfViewerHelper
 import com.jobpilot.app.automation.ReferralSearchResult
+import com.jobpilot.app.automation.SmartApplyAutofillHelper
 import com.jobpilot.app.automation.SmartApplyController
 import com.jobpilot.app.automation.SmartApplyWebView
 import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.JobEntity
+import com.jobpilot.app.data.model.ApplicantProfile
 import com.jobpilot.app.data.model.ReferralCandidate
 import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.ui.components.ArchitecturalCard
@@ -76,6 +79,7 @@ import java.io.File
 fun SmartApplySheet(
     job: JobEntity,
     existingApplication: ApplicationEntity?,
+    applicantProfile: ApplicantProfile,
     resumeProfileData: ResumeProfileData?,
     userDisplayName: String,
     userEmail: String,
@@ -93,12 +97,13 @@ fun SmartApplySheet(
     val scope = rememberCoroutineScope()
     val controller = remember { SmartApplyController() }
 
-    val fallbackDraft = remember(job.id, resumeProfileData, userDisplayName, userEmail) {
+    val fallbackDraft = remember(job.id, applicantProfile, resumeProfileData, userDisplayName, userEmail) {
         EmailDraftBuilder.buildColdApplicationEmail(
             job = job,
             resume = resumeProfileData,
             fallbackName = userDisplayName,
-            fallbackEmail = userEmail
+            fallbackEmail = userEmail,
+            applicantProfile = applicantProfile
         )
     }
 
@@ -213,13 +218,18 @@ fun SmartApplySheet(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                val pdfPath = application?.tailoredPdfPath.orEmpty()
                 val pdfName = application?.tailoredPdfFilename.orEmpty()
-                if (pdfName.isNotBlank()) {
+                if (pdfName.isNotBlank() && pdfPath.isNotBlank()) {
                     StatusPill(
-                        text = "PDF ready",
+                        text = "Open PDF",
                         leadingIcon = Icons.Outlined.Description,
                         containerColor = colors.emeraldTint,
-                        contentColor = colors.emerald
+                        contentColor = colors.emerald,
+                        modifier = Modifier.clickable {
+                            PdfViewerHelper.openPdfInViewer(context, File(pdfPath))
+                                .onFailure { err -> onStatusMessage(err.message ?: "No PDF viewer found") }
+                        }
                     )
                 }
             }
@@ -310,18 +320,43 @@ fun SmartApplySheet(
                         isLoading = isFilling,
                         onClick = {
                             isFilling = true
-                            controller.scanFields { fields ->
-                                detectedFields = fields
-                                scope.launch {
-                                    val res = onBuildAutofill(fields)
-                                    res.onSuccess { values ->
-                                        controller.autofill(values) { count ->
+                            val baseMap = SmartApplyAutofillHelper.buildRichFieldMap(
+                                profile = applicantProfile,
+                                resume = resumeProfileData,
+                                job = job
+                            )
+                            controller.autofill(baseMap) { baseCount ->
+                                controller.scanFields { fields ->
+                                    detectedFields = fields
+                                    scope.launch {
+                                        if (fields.isEmpty()) {
                                             isFilling = false
-                                            onStatusMessage("Filled $count field(s). Please review before submitting.")
+                                            if (baseCount > 0) {
+                                                onStatusMessage("Filled $baseCount form field(s). Review before submitting.")
+                                            } else {
+                                                onStatusMessage("No editable fields found — try scrolling to the form first.")
+                                            }
+                                            return@launch
                                         }
-                                    }.onFailure { err ->
-                                        isFilling = false
-                                        onStatusMessage(err.message ?: "Could not auto-fill form")
+                                        val aiResult = onBuildAutofill(fields)
+                                        aiResult.onSuccess { aiMap ->
+                                            controller.autofill(aiMap) { aiCount ->
+                                                isFilling = false
+                                                val total = (baseCount + aiCount).coerceAtLeast(baseCount)
+                                                if (total > 0) {
+                                                    onStatusMessage("Filled $total form field(s). Review before submitting.")
+                                                } else {
+                                                    onStatusMessage("No matching fields found — try scrolling to the form first.")
+                                                }
+                                            }
+                                        }.onFailure {
+                                            isFilling = false
+                                            if (baseCount > 0) {
+                                                onStatusMessage("Filled $baseCount form field(s) from your profile.")
+                                            } else {
+                                                onStatusMessage("No editable fields found — try scrolling to the form first.")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -495,10 +530,14 @@ fun SmartApplySheet(
                         ?.takeIf { it.exists() }
                     if (pdfFile != null) {
                         StatusPill(
-                            text = "Attaching ${application?.tailoredPdfFilename?.ifBlank { pdfFile.name } ?: pdfFile.name}",
+                            text = "Tap to open ${application?.tailoredPdfFilename?.ifBlank { pdfFile.name } ?: pdfFile.name}",
                             leadingIcon = Icons.Outlined.Description,
                             containerColor = colors.emeraldTint,
-                            contentColor = colors.emerald
+                            contentColor = colors.emerald,
+                            modifier = Modifier.clickable {
+                                PdfViewerHelper.openPdfInViewer(context, pdfFile)
+                                    .onFailure { err -> onStatusMessage(err.message ?: "No PDF viewer found") }
+                            }
                         )
                     }
 

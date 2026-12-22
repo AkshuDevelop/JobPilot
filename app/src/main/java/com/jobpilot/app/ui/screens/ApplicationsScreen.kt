@@ -32,11 +32,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jobpilot.app.automation.PdfViewerHelper
 import com.jobpilot.app.data.model.DashboardStats
+import java.io.File
 import com.jobpilot.app.data.model.JobStage
 import com.jobpilot.app.data.model.JobWithApplication
 import com.jobpilot.app.ui.components.ActionTile
@@ -220,6 +223,7 @@ private fun ApplicationCard(
     onMoveStage: (JobStage) -> Unit
 ) {
     val colors = JobPilotTheme.colors
+    val context = LocalContext.current
     val job = item.job
     val app = item.application ?: return
     val currentStage = runCatching { JobStage.valueOf(app.stage) }.getOrDefault(JobStage.READY)
@@ -297,8 +301,16 @@ private fun ApplicationCard(
         ) {
             ActionTile(
                 icon = Icons.Outlined.Description,
-                label = "PDF",
-                onClick = onPreviewPdf,
+                label = "Open PDF",
+                onClick = {
+                    val file = File(app.tailoredPdfPath)
+                    if (file.exists()) {
+                        PdfViewerHelper.openPdfInViewer(context, file)
+                            .onFailure { onPreviewPdf() }
+                    } else {
+                        onPreviewPdf()
+                    }
+                },
                 enabled = app.tailoredPdfPath.isNotBlank(),
                 modifier = Modifier.weight(1f)
             )

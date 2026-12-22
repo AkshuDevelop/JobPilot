@@ -51,7 +51,7 @@ class EmailDraftBuilderTest {
         assertEquals("Riya Nair", EmailDraftBuilder.resolveRealName(sampleResume, "Other Name"))
         assertEquals("Vikram Rao", EmailDraftBuilder.resolveRealName(null, "Vikram Rao", "foo@example.com"))
         assertEquals("Alex Mercer", EmailDraftBuilder.resolveRealName(null, "", "alex.mercer42@gmail.com"))
-        assertEquals("Your Name", EmailDraftBuilder.resolveRealName(null, "", ""))
+        assertEquals("Candidate", EmailDraftBuilder.resolveRealName(null, "", ""))
     }
 
     @Test

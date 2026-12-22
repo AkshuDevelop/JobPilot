@@ -7,6 +7,7 @@ import com.jobpilot.app.data.db.JobPilotDatabase
 import com.jobpilot.app.data.db.KeywordBenchmarkCacheEntity
 import com.jobpilot.app.data.db.ReferralEntity
 import com.jobpilot.app.data.db.ResumeProfileEntity
+import com.jobpilot.app.data.model.ApplicantProfile
 import com.jobpilot.app.data.model.DashboardStats
 import com.jobpilot.app.data.model.DiscoveredJob
 import com.jobpilot.app.data.model.JobStage
@@ -513,6 +514,34 @@ class JobPilotRepository(
 
     suspend fun clearResumeProfile() = withContext(Dispatchers.IO) {
         resumeProfileDao.clear()
+    }
+
+    /**
+     * Saves the onboarding/autofill profile to DataStore and merges core identity fields
+     * into Room's ResumeProfileEntity(id = 1) without overwriting existing rawText/parsedJson.
+     */
+    suspend fun saveApplicantProfile(
+        profile: ApplicantProfile,
+        markOnboardingComplete: Boolean = true
+    ) = withContext(Dispatchers.IO) {
+        preferences.setApplicantProfile(profile)
+        if (markOnboardingComplete) {
+            preferences.setOnboardingCompleted(true)
+        }
+
+        val existing = resumeProfileDao.getProfile() ?: ResumeProfileEntity(id = 1)
+        val merged = existing.copy(
+            id = 1,
+            fullName = profile.fullName.trim().ifBlank { existing.fullName },
+            email = profile.email.trim().ifBlank { existing.email },
+            phone = profile.phone.trim().ifBlank { existing.phone },
+            location = profile.currentLocation.trim().ifBlank { existing.location },
+            linkedInUrl = profile.linkedInUrl.trim().ifBlank { existing.linkedInUrl },
+            githubUrl = profile.githubUrl.trim().ifBlank { existing.githubUrl },
+            portfolioUrl = profile.portfolioUrl.trim().ifBlank { existing.portfolioUrl },
+            updatedAt = System.currentTimeMillis()
+        )
+        resumeProfileDao.upsert(merged)
     }
 
     // ---- 7-Day Keyword Benchmark Cache ----

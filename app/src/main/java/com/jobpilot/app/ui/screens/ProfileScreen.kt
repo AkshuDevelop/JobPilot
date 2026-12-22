@@ -89,6 +89,7 @@ fun ProfileScreen(
     onDailyCapChange: (Int) -> Unit,
     onTargetRolesChange: (String) -> Unit,
     onOpenApiKeys: () -> Unit,
+    onEditAutofillProfile: () -> Unit,
     onUploadResume: () -> Unit,
     onConnectOrDisconnectGmail: () -> Unit,
     onCopySha1Feedback: () -> Unit,
@@ -137,6 +138,25 @@ fun ProfileScreen(
                     resumeProfile = resumeProfile,
                     keyVaultStatus = keyVaultStatus
                 )
+                Spacer(Modifier.height(10.dp))
+                val ap = settings.applicantProfile
+                val apSummary = listOf(
+                    ap.college,
+                    ap.cgpa.takeIf { it.isNotBlank() }?.let { "CGPA $it" }.orEmpty(),
+                    ap.twelfthPercentage.takeIf { it.isNotBlank() }?.let { "12th $it%" }.orEmpty(),
+                    ap.tenthPercentage.takeIf { it.isNotBlank() }?.let { "10th $it%" }.orEmpty()
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+                    .ifBlank { "Add college, CGPA, 12th/10th marks & links for Smart Apply" }
+                ArchitecturalCard(contentPadding = 0.dp) {
+                    EngineRow(
+                        icon = Icons.Outlined.Description,
+                        title = "Personal & Autofill Profile",
+                        subtitle = apSummary,
+                        badge = "Edit",
+                        badgeActive = ap.fullName.isNotBlank(),
+                        onClick = onEditAutofillProfile
+                    )
+                }
             }
         }
 

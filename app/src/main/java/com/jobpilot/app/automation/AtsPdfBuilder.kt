@@ -186,12 +186,15 @@ class AtsPdfBuilder(private val context: Context) {
     }
 
     private fun buildSafeFilename(fullName: String, targetRole: String): String {
-        val nameParts = fullName.trim()
+        val cleanedName = fullName.trim().let {
+            if (it.equals("Your Name", ignoreCase = true) || it.equals("Candidate Name", ignoreCase = true)) "" else it
+        }
+        val nameParts = cleanedName
             .replace(Regex("[^a-zA-Z0-9 ]"), " ")
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
         val nameSlug = when {
-            nameParts.isEmpty() -> "Candidate_Resume"
+            nameParts.isEmpty() -> "Candidate"
             nameParts.size == 1 -> nameParts.first()
             else -> "${nameParts.first()}_${nameParts.last()}"
         }

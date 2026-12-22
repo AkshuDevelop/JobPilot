@@ -1,6 +1,7 @@
 package com.jobpilot.app.automation
 
 import com.jobpilot.app.data.db.JobEntity
+import com.jobpilot.app.data.model.ApplicantProfile
 import com.jobpilot.app.data.model.ResumeProfileData
 import java.util.Locale
 
@@ -8,13 +9,13 @@ import java.util.Locale
  * Pure Kotlin deterministic, human-sounding email draft builder.
  * Guarantees that Smart Apply's "Send Email" and Referral Review drafts are NEVER blank
  * (even when Gemini returns 503 or no API key is configured) and strictly use the candidate's
- * real identity and real matching projects from their Master Resume.
+ * real identity and real matching projects from their Master Resume / ApplicantProfile.
  */
 object EmailDraftBuilder {
 
     /**
      * Derives a clean display name from an email local-part ONLY as a fallback when
-     * the Master Resume does not contain a full name. Never invents a random name.
+     * neither ApplicantProfile nor Master Resume contains a full name.
      */
     fun deriveNameFromEmail(email: String): String {
         val local = email.trim().substringBefore('@')
@@ -32,19 +33,43 @@ object EmailDraftBuilder {
     }
 
     /**
-     * Resolves the authoritative candidate name strictly from Master Resume or fallback.
-     * Never fabricates a third-party name.
+     * Resolves the authoritative candidate name strictly from:
+     * 1. `applicantProfile.fullName`
+     * 2. `resume.fullName`
+     * 3. `fallbackName`
+     * 4. `deriveNameFromEmail(...)`
+     * Never outputs `"Your Name"`.
      */
-    fun resolveRealName(resume: ResumeProfileData?, fallbackName: String, fallbackEmail: String = ""): String {
+    fun resolveRealName(
+        resume: ResumeProfileData?,
+        fallbackName: String,
+        fallbackEmail: String = "",
+        applicantProfile: ApplicantProfile? = null
+    ): String {
+        val fromProfile = applicantProfile?.fullName?.trim().orEmpty()
+        if (fromProfile.isNotBlank() && !isPlaceholderName(fromProfile)) return fromProfile
+
         val fromResume = resume?.fullName?.trim().orEmpty()
-        if (fromResume.isNotBlank()) return fromResume
+        if (fromResume.isNotBlank() && !isPlaceholderName(fromResume)) return fromResume
+
         val fromFallback = fallbackName.trim()
-        if (fromFallback.isNotBlank()) return fromFallback
+        if (fromFallback.isNotBlank() && !isPlaceholderName(fromFallback)) return fromFallback
+
+        val fromProfileEmail = deriveNameFromEmail(applicantProfile?.email.orEmpty())
+        if (fromProfileEmail.isNotBlank()) return fromProfileEmail
+
         val fromResumeEmail = deriveNameFromEmail(resume?.email.orEmpty())
         if (fromResumeEmail.isNotBlank()) return fromResumeEmail
+
         val fromFallbackEmail = deriveNameFromEmail(fallbackEmail)
         if (fromFallbackEmail.isNotBlank()) return fromFallbackEmail
-        return "Your Name"
+
+        return "Candidate"
+    }
+
+    private fun isPlaceholderName(name: String): Boolean {
+        val lower = name.trim().lowercase(Locale.US)
+        return lower == "your name" || lower == "your_name" || lower == "candidate name"
     }
 
     /**
@@ -55,10 +80,15 @@ object EmailDraftBuilder {
         job: JobEntity,
         resume: ResumeProfileData?,
         fallbackName: String,
-        fallbackEmail: String
+        fallbackEmail: String,
+        applicantProfile: ApplicantProfile? = null
     ): Pair<String, String> {
-        val realName = resolveRealName(resume, fallbackName, fallbackEmail)
-        val realEmail = resume?.email?.trim()?.ifBlank { fallbackEmail.trim() } ?: fallbackEmail.trim()
+        val realName = resolveRealName(resume, fallbackName, fallbackEmail, applicantProfile)
+        val realEmail = applicantProfile?.email?.trim()?.ifBlank { "" }
+            ?.ifBlank { resume?.email?.trim().orEmpty() }
+            ?.ifBlank { fallbackEmail.trim() }
+            ?: resume?.email?.trim()?.ifBlank { fallbackEmail.trim() }
+            ?: fallbackEmail.trim()
         val role = job.title.trim().ifBlank { "this role" }
         val company = job.company.trim().ifBlank { "your team" }
         val greetingName = job.contactName.trim().takeIf {
@@ -67,7 +97,7 @@ object EmailDraftBuilder {
         val greeting = if (!greetingName.isNullOrBlank()) "Hi $greetingName," else "Hi $company team,"
 
         val matchedProjects = selectTopMatchingProjects(job, resume, limit = 2)
-        val matchedSkills = extractTopMatchingSkills(job, resume, limit = 5)
+        val matchedSkills = extractTopMatchingSkills(job, resume, applicantProfile, limit = 5)
 
         val subject = "Application for $role - $realName"
 
@@ -94,6 +124,9 @@ object EmailDraftBuilder {
             } else if (matchedSkills.isNotEmpty()) {
                 appendLine("Most of my recent hands-on work has been with ${matchedSkills.joinToString(", ")}.")
                 appendLine()
+            } else if (!applicantProfile?.bioPitch.isNullOrBlank()) {
+                appendLine(applicantProfile!!.bioPitch.trim())
+                appendLine()
             } else {
                 appendLine("I have been building hands-on software projects and would love to contribute to what your team is shipping.")
                 appendLine()
@@ -101,10 +134,17 @@ object EmailDraftBuilder {
 
             appendLine("If this looks like a fit, I would appreciate a quick chat or the best next step.")
 
+            val github = applicantProfile?.githubUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: resume?.github?.trim()?.takeIf { it.isNotBlank() }
+            val linkedIn = applicantProfile?.linkedInUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: resume?.linkedIn?.trim()?.takeIf { it.isNotBlank() }
+            val portfolio = applicantProfile?.portfolioUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: resume?.portfolio?.trim()?.takeIf { it.isNotBlank() }
+
             val links = buildList {
-                resume?.github?.trim()?.takeIf { it.isNotBlank() }?.let { add("GitHub: $it") }
-                resume?.linkedIn?.trim()?.takeIf { it.isNotBlank() }?.let { add("LinkedIn: $it") }
-                resume?.portfolio?.trim()?.takeIf { it.isNotBlank() }?.let { add("Portfolio: $it") }
+                github?.let { add("GitHub: $it") }
+                linkedIn?.let { add("LinkedIn: $it") }
+                portfolio?.let { add("Portfolio: $it") }
             }
             if (links.isNotEmpty()) {
                 appendLine()
@@ -131,9 +171,15 @@ object EmailDraftBuilder {
         role: String,
         personName: String,
         resume: ResumeProfileData?,
-        fallbackName: String
+        fallbackName: String,
+        applicantProfile: ApplicantProfile? = null
     ): Pair<String, String> {
-        val realName = resolveRealName(resume, fallbackName, resume?.email.orEmpty())
+        val realName = resolveRealName(
+            resume = resume,
+            fallbackName = fallbackName,
+            fallbackEmail = applicantProfile?.email?.ifBlank { resume?.email.orEmpty() } ?: resume?.email.orEmpty(),
+            applicantProfile = applicantProfile
+        )
         val cleanCompany = company.trim().ifBlank { "your company" }
         val cleanRole = role.trim().ifBlank { "an engineering role" }
         val firstName = personName.trim()
@@ -166,11 +212,16 @@ object EmailDraftBuilder {
                 }
                 appendLine("For quick context, I recently built $projDesc.")
                 appendLine()
+            } else if (!applicantProfile?.skillsSummary.isNullOrBlank()) {
+                appendLine("For quick context, I work primarily with ${applicantProfile!!.skillsSummary.trim()}.")
+                appendLine()
             }
 
             appendLine("No worries at all if you are busy. Happy to share my resume right away if it helps.")
 
-            val profileLink = resume?.github?.trim()?.takeIf { it.isNotBlank() }
+            val profileLink = applicantProfile?.githubUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: resume?.github?.trim()?.takeIf { it.isNotBlank() }
+                ?: applicantProfile?.linkedInUrl?.trim()?.takeIf { it.isNotBlank() }
                 ?: resume?.linkedIn?.trim()?.takeIf { it.isNotBlank() }
             if (!profileLink.isNullOrBlank()) {
                 appendLine()
@@ -201,10 +252,13 @@ object EmailDraftBuilder {
     private fun extractTopMatchingSkills(
         job: JobEntity,
         resume: ResumeProfileData?,
+        applicantProfile: ApplicantProfile?,
         limit: Int
     ): List<String> {
-        val allSkills = resume?.skills.orEmpty()
+        val fromResume = resume?.skills.orEmpty()
             .flatMap { it.skills.split(',') }
+        val fromProfile = applicantProfile?.skillsSummary.orEmpty().split(',')
+        val allSkills = (fromResume + fromProfile)
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()

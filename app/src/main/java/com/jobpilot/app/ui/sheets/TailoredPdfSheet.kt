@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.jobpilot.app.automation.PdfViewerHelper
 import com.jobpilot.app.data.model.JobWithApplication
 import com.jobpilot.app.ui.components.ArchitecturalCard
 import com.jobpilot.app.ui.components.PrimaryPillButton
@@ -188,8 +190,17 @@ fun TailoredPdfSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                PrimaryPillButton(
+                    text = "Open PDF",
+                    leadingIcon = Icons.Outlined.OpenInNew,
+                    enabled = pdfFile.exists(),
+                    onClick = {
+                        PdfViewerHelper.openPdfInViewer(context, pdfFile)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
                 SecondaryPillButton(
-                    text = "Share / Open",
+                    text = "Share",
                     leadingIcon = Icons.Outlined.Share,
                     enabled = pdfFile.exists(),
                     onClick = {
@@ -197,13 +208,13 @@ fun TailoredPdfSheet(
                     },
                     modifier = Modifier.weight(1f)
                 )
-                SecondaryPillButton(
-                    text = "Smart Apply",
-                    leadingIcon = Icons.Outlined.OpenInBrowser,
-                    onClick = onOpenSmartApply,
-                    modifier = Modifier.weight(1f)
-                )
             }
+            SecondaryPillButton(
+                text = "Open Smart Apply",
+                leadingIcon = Icons.Outlined.OpenInBrowser,
+                onClick = onOpenSmartApply,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             if (app.emailTo.isNotBlank()) {
                 PrimaryPillButton(

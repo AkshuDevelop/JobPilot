@@ -257,3 +257,40 @@ data class ScanSummary(
     val errors: List<String> = emptyList(),
     val insertedJobIds: List<Long> = emptyList()
 )
+
+@Serializable
+data class ApplicantProfile(
+    val fullName: String = "",
+    val email: String = "",
+    val phone: String = "",
+    val currentLocation: String = "",
+    val willingToRelocate: String = "Yes",
+    val linkedInUrl: String = "",
+    val githubUrl: String = "",
+    val portfolioUrl: String = "",
+    val college: String = "",
+    val degree: String = "",
+    val branch: String = "",
+    val graduationYear: String = "",
+    val cgpa: String = "",
+    val twelfthSchool: String = "",
+    val twelfthPercentage: String = "",
+    val tenthSchool: String = "",
+    val tenthPercentage: String = "",
+    val currentRole: String = "",
+    val yearsExperience: String = "",
+    val availability: String = "",
+    val workAuthorization: String = "Indian Citizen",
+    val expectedCtcOrStipend: String = "",
+    val skillsSummary: String = "",
+    val bioPitch: String = ""
+) {
+    val firstName: String
+        get() = fullName.trim().substringBefore(' ', "").trim()
+
+    val lastName: String
+        get() {
+            val trimmed = fullName.trim()
+            return if (' ' in trimmed) trimmed.substringAfter(' ').trim() else ""
+        }
+}
