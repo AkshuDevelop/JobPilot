@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.jobpilot.app.automation.EmailDraftBuilder
 import com.jobpilot.app.automation.EmailIntentHelper
 import com.jobpilot.app.core.AppContainer
 import com.jobpilot.app.data.db.JobEntity
@@ -37,6 +38,7 @@ import com.jobpilot.app.data.model.DashboardStats
 import com.jobpilot.app.data.model.JobStage
 import com.jobpilot.app.data.model.JobWithApplication
 import com.jobpilot.app.data.model.ReferralStatus
+import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.data.prefs.UserSettings
 import com.jobpilot.app.data.work.JobScanWorker
 import com.jobpilot.app.ui.components.AppTab
@@ -78,6 +80,26 @@ fun JobPilotApp(container: AppContainer) {
             dailyEmailCap = UserSettings.DEFAULT_DAILY_EMAIL_CAP
         )
     )
+
+    val resumeProfileData = remember(resumeProfile?.parsedJson) {
+        val raw = resumeProfile?.parsedJson.orEmpty()
+        if (raw.isBlank()) null
+        else runCatching { container.json.decodeFromString<ResumeProfileData>(raw) }.getOrNull()
+    }
+
+    val realUserName = remember(resumeProfileData, resumeProfile, keyVaultStatus.gmailEmail) {
+        EmailDraftBuilder.resolveRealName(
+            resume = resumeProfileData,
+            fallbackName = resumeProfile?.fullName.orEmpty(),
+            fallbackEmail = keyVaultStatus.gmailEmail
+        )
+    }
+
+    val realUserEmail = remember(resumeProfileData, resumeProfile, keyVaultStatus.gmailEmail) {
+        resumeProfileData?.email?.ifBlank { null }
+            ?: resumeProfile?.email?.ifBlank { null }
+            ?: keyVaultStatus.gmailEmail
+    }
 
     // Keep GeminiClient active model synchronized with DataStore preference
     LaunchedEffect(settings.geminiModel) {
@@ -276,6 +298,23 @@ fun JobPilotApp(container: AppContainer) {
                         onFindReferral = { item ->
                             referralFinderJob = item.job
                         },
+                        onOpenLink = { item ->
+                            val rawUrl = item.job.url.trim()
+                            if (rawUrl.isBlank()) {
+                                showToast("No portal link on this job")
+                            } else {
+                                runCatching {
+                                    val normalized = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+                                        rawUrl
+                                    } else {
+                                        "https://$rawUrl"
+                                    }
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
+                                }.onFailure {
+                                    showToast("Could not open link")
+                                }
+                            }
+                        },
                         onToggleSaveJob = { item ->
                             scope.launch {
                                 container.repository.toggleJobSaved(item.job.id)
@@ -378,7 +417,7 @@ fun JobPilotApp(container: AppContainer) {
             )
         }
 
-        // Sheets
+        // Sheets & Dialogs
         previewItem?.let { item ->
             TailoredPdfSheet(
                 item = item,
@@ -397,6 +436,9 @@ fun JobPilotApp(container: AppContainer) {
             SmartApplySheet(
                 job = job,
                 existingApplication = item.application,
+                resumeProfileData = resumeProfileData,
+                userDisplayName = realUserName,
+                userEmail = realUserEmail,
                 isSendingEmail = sendingApplicationId == item.application?.id,
                 onDismiss = { smartApplyItem = null },
                 onEnsureTailored = { targetJob ->
@@ -441,24 +483,19 @@ fun JobPilotApp(container: AppContainer) {
             ReferralFinderSheet(
                 job = job,
                 onDismiss = { referralFinderJob = null },
-                onSearch = { company, roleHint ->
-                    container.referralFinder.findContacts(company, roleHint)
+                onSearch = { company, roleHint, contactEmail, contactName ->
+                    container.referralFinder.findContacts(company, roleHint, contactEmail, contactName)
                 },
                 onSelectCandidate = { candidate ->
                     referralFinderJob = null
                     scope.launch {
-                        val profile = container.repository.getParsedResumeProfile()
-                        val topProject = profile?.projects?.firstOrNull()?.title.orEmpty()
-                        val projectLine = if (topProject.isNotBlank()) {
-                            "I recently built $topProject and it lines up closely with what your team is working on."
-                        } else {
-                            "My background lines up closely with what your team is building."
-                        }
-                        val firstName = candidate.name.trim().substringBefore(" ").ifBlank { "there" }
-                        val senderName = profile?.fullName?.ifBlank { "Best" } ?: "Best"
-                        val draftSubject = "Quick question about ${job.title} at ${candidate.company.ifBlank { job.company }}"
-                        val draftBody = "Hi $firstName,\n\nI saw the ${job.title} opening at ${candidate.company.ifBlank { job.company }} and wanted to reach out directly. $projectLine\n\nWould you be open to a quick chat or pointing me in the right direction for a referral? Happy to share my tailored 1-page resume.\n\nThanks,\n$senderName"
-
+                        val (draftSubject, draftBody) = EmailDraftBuilder.buildReferralEmail(
+                            company = candidate.company.ifBlank { job.company },
+                            role = job.title,
+                            personName = candidate.name,
+                            resume = resumeProfileData,
+                            fallbackName = realUserName
+                        )
                         val newRef = ReferralEntity(
                             jobId = job.id,
                             personName = candidate.name,
@@ -552,6 +589,15 @@ fun JobPilotApp(container: AppContainer) {
                     } finally {
                         if (keyOverride.isNotBlank()) container.keyVault.geminiApiKey = previousKey
                         container.geminiClient.setModel(previousModel)
+                    }
+                },
+                onFetchLiveModels = { keyOverride ->
+                    val previousKey = container.keyVault.geminiApiKey
+                    try {
+                        if (keyOverride.isNotBlank()) container.keyVault.geminiApiKey = keyOverride
+                        container.geminiClient.fetchAvailableModels()
+                    } finally {
+                        if (keyOverride.isNotBlank()) container.keyVault.geminiApiKey = previousKey
                     }
                 },
                 onClearKeys = {

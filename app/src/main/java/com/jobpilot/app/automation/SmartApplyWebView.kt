@@ -258,6 +258,11 @@ fun SmartApplyWebView(
                 .weight(1f),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    // Prevent parent bottom sheets/dialogs from intercepting vertical WebView scrolls
+                    setOnTouchListener { v, _ ->
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                        false
+                    }
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.loadWithOverviewMode = true

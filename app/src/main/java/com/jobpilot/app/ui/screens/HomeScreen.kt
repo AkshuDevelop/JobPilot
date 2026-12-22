@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Search
@@ -100,6 +101,7 @@ fun HomeScreen(
     onSendChat: (String) -> Unit,
     onSmartApplyJob: (JobWithApplication) -> Unit,
     onFindReferral: (JobWithApplication) -> Unit,
+    onOpenLink: (JobWithApplication) -> Unit,
     onToggleSaveJob: (JobWithApplication) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -321,6 +323,7 @@ fun HomeScreen(
                         isTailoring = tailoringJobId == item.job.id,
                         onSmartApply = { onSmartApplyJob(item) },
                         onFindReferral = { onFindReferral(item) },
+                        onOpenLink = { onOpenLink(item) },
                         onToggleSave = { onToggleSaveJob(item) }
                     )
                 }
@@ -534,6 +537,7 @@ private fun JobDiscoveryCard(
     isTailoring: Boolean,
     onSmartApply: () -> Unit,
     onFindReferral: () -> Unit,
+    onOpenLink: () -> Unit,
     onToggleSave: () -> Unit
 ) {
     val colors = JobPilotTheme.colors
@@ -573,6 +577,23 @@ private fun JobDiscoveryCard(
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            // Crisp bookmark save button in top-right header
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(if (job.isSaved) colors.cta else colors.tile)
+                    .border(0.75.dp, colors.borderHairline, CircleShape)
+                    .clickable(onClick = onToggleSave),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (job.isSaved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                    contentDescription = if (job.isSaved) "Saved" else "Save job",
+                    tint = if (job.isSaved) colors.ctaText else colors.textPrimary,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -645,9 +666,10 @@ private fun JobDiscoveryCard(
                 modifier = Modifier.weight(1f)
             )
             ActionTile(
-                icon = if (job.isSaved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
-                label = if (job.isSaved) "Saved" else "Save",
-                onClick = onToggleSave,
+                icon = Icons.Outlined.OpenInNew,
+                label = "Open Link",
+                enabled = job.url.isNotBlank(),
+                onClick = onOpenLink,
                 modifier = Modifier.weight(1f)
             )
         }

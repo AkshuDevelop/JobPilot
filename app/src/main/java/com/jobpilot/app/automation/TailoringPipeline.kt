@@ -67,20 +67,44 @@ class TailoringPipeline(
             )
         }
 
+        val realName = EmailDraftBuilder.resolveRealName(
+            masterResume,
+            profileEntity.fullName,
+            profileEntity.email
+        )
+        val realEmail = masterResume.email.trim().ifBlank { profileEntity.email.trim() }
+
         // 1. Keyword benchmark (7-day Room cache first)
         val benchmark = keywordBenchmarker.benchmarkForRole(job.title, job.description)
 
-        // 2. Single structured Gemini evaluation + tailoring call
+        // 2. Single structured Gemini evaluation + tailoring call (with retry/fallback + identity guard)
         val eval = geminiClient.evaluateAndTailorJob(
             job = job,
-            masterResume = masterResume,
+            masterResume = masterResume.copy(
+                fullName = if (realName != "Your Name") realName else masterResume.fullName,
+                email = realEmail
+            ),
             benchmarkContext = benchmark.contextText
         ).getOrElse { return@withContext Result.failure(it) }
 
+        val safeTailoredResume = eval.tailoredResume.copy(
+            fullName = if (realName != "Your Name") realName else eval.tailoredResume.fullName,
+            email = realEmail.ifBlank { eval.tailoredResume.email }
+        )
+
         // 3. Build 1-page ATS-proof PDF on device
         val pdfResult = runCatching {
-            atsPdfBuilder.buildResumePdf(eval.tailoredResume, job.title)
+            atsPdfBuilder.buildResumePdf(safeTailoredResume, job.title)
         }.getOrElse { return@withContext Result.failure(it) }
+
+        val (fallbackEmailSubj, fallbackEmailBody) = EmailDraftBuilder.buildColdApplicationEmail(
+            job = job,
+            resume = masterResume,
+            fallbackName = realName,
+            fallbackEmail = realEmail
+        )
+        val finalEmailSubject = eval.emailSubject.ifBlank { fallbackEmailSubj }
+        val finalEmailBody = eval.emailBody.ifBlank { fallbackEmailBody }
 
         val mergedChangeLog = (eval.changeLog + pdfResult.trimLog).distinct()
         val matchedKeywords = (
@@ -112,13 +136,13 @@ class TailoringPipeline(
             stage = JobStage.READY.name,
             tailoredPdfPath = pdfResult.file.absolutePath,
             tailoredPdfFilename = pdfResult.filename,
-            tailoredJson = json.encodeToString(eval.tailoredResume),
+            tailoredJson = json.encodeToString(safeTailoredResume),
             keywordsMatchedJson = json.encodeToString(matchedKeywords),
             keywordsGapsJson = json.encodeToString(gapKeywords),
             changeLogJson = json.encodeToString(mergedChangeLog),
             redFlagsJson = json.encodeToString(eval.redFlags),
-            emailSubject = eval.emailSubject,
-            emailBody = eval.emailBody,
+            emailSubject = finalEmailSubject,
+            emailBody = finalEmailBody,
             emailTo = eval.emailTo.ifBlank { job.contactEmail },
             sentAt = null,
             updatedAt = now

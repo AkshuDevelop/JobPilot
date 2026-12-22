@@ -254,5 +254,6 @@ data class ScanSummary(
     val insertedCount: Int = 0,
     val duplicateCount: Int = 0,
     val sourcesSucceeded: List<String> = emptyList(),
-    val errors: List<String> = emptyList()
+    val errors: List<String> = emptyList(),
+    val insertedJobIds: List<Long> = emptyList()
 )

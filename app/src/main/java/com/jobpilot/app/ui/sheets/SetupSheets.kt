@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.jobpilot.app.automation.GeminiClient
+import com.jobpilot.app.automation.GeminiModelInfo
 import com.jobpilot.app.data.db.ChatMessageEntity
 import com.jobpilot.app.data.model.LocationClusterHelper
 import com.jobpilot.app.data.prefs.UserSettings
@@ -61,6 +62,7 @@ fun ApiKeysSheet(
     onDismiss: () -> Unit,
     onSaveKeys: (geminiKey: String, serperKey: String, apolloKey: String, geminiModel: String) -> Unit,
     onTestGeminiKey: suspend (geminiKeyOverride: String, model: String) -> Result<String>,
+    onFetchLiveModels: suspend (geminiKeyOverride: String) -> Result<List<GeminiModelInfo>>,
     onClearKeys: () -> Unit
 ) {
     val colors = JobPilotTheme.colors
@@ -76,6 +78,9 @@ fun ApiKeysSheet(
     var isTesting by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var testSuccess by remember { mutableStateOf<Boolean?>(null) }
+    var isFetchingModels by remember { mutableStateOf(false) }
+    var liveModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fetchModelsError by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -116,12 +121,50 @@ fun ApiKeysSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            SectionHeaderLabel("Gemini Model")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SectionHeaderLabel("Gemini Model")
+                Text(
+                    text = if (isFetchingModels) "Fetching..." else "Fetch Live Models",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textPrimary,
+                    modifier = Modifier.clickable(
+                        enabled = !isFetchingModels && (geminiInput.isNotBlank() || keyVaultStatus.hasGeminiKey)
+                    ) {
+                        isFetchingModels = true
+                        fetchModelsError = null
+                        scope.launch {
+                            onFetchLiveModels(geminiInput.trim())
+                                .onSuccess { models ->
+                                    liveModels = models.map { it.id }
+                                    if (liveModels.isNotEmpty() && selectedModel !in liveModels) {
+                                        selectedModel = liveModels.first()
+                                    }
+                                }
+                                .onFailure { err ->
+                                    fetchModelsError = err.message ?: "Could not fetch live models"
+                                }
+                            isFetchingModels = false
+                        }
+                    }
+                )
+            }
+            if (!fetchModelsError.isNullOrBlank()) {
+                Text(
+                    text = fetchModelsError!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.amber
+                )
+            }
+            val displayedModels = if (liveModels.isNotEmpty()) liveModels else GeminiClient.SUPPORTED_MODELS
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                GeminiClient.SUPPORTED_MODELS.forEach { model ->
+                displayedModels.forEach { model ->
                     val active = selectedModel == model
                     StatusPill(
                         text = model,

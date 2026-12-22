@@ -38,7 +38,7 @@ data class UserSettings(
         const val DEFAULT_PREFERRED_LOCATIONS = "Bangalore, Delhi, Hyderabad, Mumbai, Pune"
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_TARGET_ROLES =
-            "AI ML Intern, GenAI LLM Intern, Data Science Intern, Android Developer, Software Engineer Intern, Backend Intern, Full-Stack Developer"
+            "AI Engineer, ML Intern, GenAI LLM Intern, Data Science Intern, Android Developer, Kotlin Engineer, Software Engineer Intern, SDE Fresher, Backend Developer, Full-Stack Developer, Python Developer, DevOps Intern, Research Intern"
         const val DEFAULT_MIN_MATCH_SCORE = 60
 
         fun currentDayString(): String = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)

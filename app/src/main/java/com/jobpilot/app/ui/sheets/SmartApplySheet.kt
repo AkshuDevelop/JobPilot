@@ -2,17 +2,21 @@ package com.jobpilot.app.ui.sheets
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -22,15 +26,13 @@ import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,10 +46,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.jobpilot.app.automation.EmailDraftBuilder
 import com.jobpilot.app.automation.SmartApplyController
 import com.jobpilot.app.automation.SmartApplyWebView
 import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.JobEntity
+import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.ui.components.ArchitecturalCard
 import com.jobpilot.app.ui.components.PrimaryPillButton
 import com.jobpilot.app.ui.components.SecondaryPillButton
@@ -57,11 +63,17 @@ import com.jobpilot.app.ui.theme.JobPilotTheme
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Full-screen Dialog (NOT ModalBottomSheet) so vertical WebView scrolling is never stolen
+ * by bottom-sheet drag gestures.
+ */
 @Composable
 fun SmartApplySheet(
     job: JobEntity,
     existingApplication: ApplicationEntity?,
+    resumeProfileData: ResumeProfileData?,
+    userDisplayName: String,
+    userEmail: String,
     isSendingEmail: Boolean,
     onDismiss: () -> Unit,
     onEnsureTailored: suspend (JobEntity) -> Result<ApplicationEntity>,
@@ -72,8 +84,16 @@ fun SmartApplySheet(
 ) {
     val colors = JobPilotTheme.colors
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val controller = remember { SmartApplyController() }
+
+    val fallbackDraft = remember(job.id, resumeProfileData, userDisplayName, userEmail) {
+        EmailDraftBuilder.buildColdApplicationEmail(
+            job = job,
+            resume = resumeProfileData,
+            fallbackName = userDisplayName,
+            fallbackEmail = userEmail
+        )
+    }
 
     var selectedMode by remember { mutableIntStateOf(0) } // 0 = Fill Form, 1 = Send Email
     var progress by remember { mutableIntStateOf(0) }
@@ -85,9 +105,15 @@ fun SmartApplySheet(
     var isAutoTailoring by remember(job.id) { mutableStateOf(false) }
     var tailorError by remember(job.id) { mutableStateOf<String?>(null) }
 
-    var emailTo by remember(job.id) { mutableStateOf(existingApplication?.emailTo?.ifBlank { job.contactEmail } ?: job.contactEmail) }
-    var emailSubject by remember(job.id) { mutableStateOf(existingApplication?.emailSubject.orEmpty()) }
-    var emailBody by remember(job.id) { mutableStateOf(existingApplication?.emailBody.orEmpty()) }
+    var emailTo by remember(job.id) {
+        mutableStateOf(existingApplication?.emailTo?.ifBlank { job.contactEmail } ?: job.contactEmail)
+    }
+    var emailSubject by remember(job.id) {
+        mutableStateOf(existingApplication?.emailSubject?.ifBlank { fallbackDraft.first } ?: fallbackDraft.first)
+    }
+    var emailBody by remember(job.id) {
+        mutableStateOf(existingApplication?.emailBody?.ifBlank { fallbackDraft.second } ?: fallbackDraft.second)
+    }
 
     LaunchedEffect(job.id) {
         val currentHasPdf = existingApplication?.tailoredPdfPath?.let { it.isNotBlank() && File(it).exists() } == true
@@ -98,8 +124,8 @@ fun SmartApplySheet(
                 .onSuccess { app ->
                     application = app
                     if (emailTo.isBlank()) emailTo = app.emailTo.ifBlank { job.contactEmail }
-                    if (emailSubject.isBlank()) emailSubject = app.emailSubject
-                    if (emailBody.isBlank()) emailBody = app.emailBody
+                    if (app.emailSubject.isNotBlank()) emailSubject = app.emailSubject
+                    if (app.emailBody.isNotBlank()) emailBody = app.emailBody
                 }
                 .onFailure { err ->
                     tailorError = err.message ?: "Could not auto-tailor resume"
@@ -108,25 +134,43 @@ fun SmartApplySheet(
         }
     }
 
-    ModalBottomSheet(
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.canvas,
-        contentColor = colors.textPrimary
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.92f)
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp),
+                .fillMaxSize()
+                .background(colors.canvas)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.tile)
+                        .border(0.75.dp, colors.borderHairline, CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Smart Apply",
@@ -144,7 +188,7 @@ fun SmartApplySheet(
                 val pdfName = application?.tailoredPdfFilename.orEmpty()
                 if (pdfName.isNotBlank()) {
                     StatusPill(
-                        text = pdfName,
+                        text = "PDF ready",
                         leadingIcon = Icons.Outlined.Description,
                         containerColor = colors.emeraldTint,
                         contentColor = colors.emerald
@@ -164,7 +208,7 @@ fun SmartApplySheet(
                             color = colors.cta
                         )
                         Text(
-                            text = "Auto-tailoring your 1-page ATS PDF & human email draft...",
+                            text = "Auto-tailoring your 1-page ATS PDF & email draft...",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textPrimary
                         )
@@ -178,9 +222,11 @@ fun SmartApplySheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Auto-tailor skipped: $tailorError",
+                        text = "Using pre-filled draft ($tailorError)",
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.amber
+                        color = colors.amber,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -192,14 +238,13 @@ fun SmartApplySheet(
             )
 
             if (selectedMode == 0) {
-                // Explicit human-in-the-loop safety banner
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(colors.amberTint)
                         .border(0.75.dp, colors.amber.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -276,8 +321,7 @@ fun SmartApplySheet(
                     if (job.url.isBlank()) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
+                                .fillMaxSize()
                                 .padding(24.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -294,12 +338,11 @@ fun SmartApplySheet(
                             onProgressChange = { progress = it },
                             onUrlChange = { currentUrl = it },
                             showManualSubmitNotice = false,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
             } else {
-                // Human-sounding cold email mode with both Gmail API and Gmail App fallback
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -307,6 +350,16 @@ fun SmartApplySheet(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val fromLabel = listOf(userDisplayName, userEmail)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                        .ifBlank { "Upload Master Resume or connect Gmail in Profile" }
+                    StatusPill(
+                        text = "From: $fromLabel",
+                        containerColor = colors.tile,
+                        contentColor = colors.textPrimary
+                    )
+
                     OutlinedTextField(
                         value = emailTo,
                         onValueChange = { emailTo = it },
@@ -324,12 +377,15 @@ fun SmartApplySheet(
                     OutlinedTextField(
                         value = emailBody,
                         onValueChange = { emailBody = it },
-                        label = { Text("Message (written in your voice)") },
-                        minLines = 7,
+                        label = { Text("Message (written as ${userDisplayName.ifBlank { "you" }})") },
+                        minLines = 8,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    val pdfFile = application?.tailoredPdfPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                    val pdfFile = application?.tailoredPdfPath
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { File(it) }
+                        ?.takeIf { it.exists() }
                     if (pdfFile != null) {
                         StatusPill(
                             text = "Attaching ${application?.tailoredPdfFilename?.ifBlank { pdfFile.name } ?: pdfFile.name}",
@@ -366,9 +422,9 @@ fun SmartApplySheet(
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(Modifier.height(8.dp))
                 }
             }
-            Spacer(Modifier.height(4.dp))
         }
     }
 }

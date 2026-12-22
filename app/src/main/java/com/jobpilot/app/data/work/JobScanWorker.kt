@@ -32,7 +32,14 @@ class JobScanWorker(
         }
 
         return runCatching {
-            container.repository.scanAllSources()
+            val summary = container.repository.scanAllSources()
+            val newJobs = container.repository.lastScanInsertedJobs
+            if (newJobs.isNotEmpty()) {
+                JobNotificationHelper.notifyNewJobs(applicationContext, newJobs)
+            } else if (summary.insertedCount > 0) {
+                val recent = summary.insertedJobIds.mapNotNull { container.repository.getJobById(it) }
+                JobNotificationHelper.notifyNewJobs(applicationContext, recent)
+            }
             Result.success()
         }.getOrElse {
             if (runAttemptCount < 2) Result.retry() else Result.failure()
@@ -42,6 +49,7 @@ class JobScanWorker(
     companion object {
         private const val PERIODIC_WORK_NAME = "jobpilot_periodic_scan"
         private const val ONE_TIME_WORK_NAME = "jobpilot_onetime_scan"
+        private const val SCAN_INTERVAL_HOURS = 5L
 
         private fun networkConstraints(): Constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -49,6 +57,7 @@ class JobScanWorker(
 
         fun ensurePeriodicScan(context: Context, preferences: AppPreferences) {
             val appContext = context.applicationContext
+            JobNotificationHelper.ensureChannel(appContext)
             CoroutineScope(Dispatchers.IO).launch {
                 val enabled = runCatching {
                     preferences.getSettingsSnapshot().autoScanEnabled
@@ -56,12 +65,15 @@ class JobScanWorker(
 
                 val workManager = WorkManager.getInstance(appContext)
                 if (enabled) {
-                    val request = PeriodicWorkRequestBuilder<JobScanWorker>(12, TimeUnit.HOURS)
+                    val request = PeriodicWorkRequestBuilder<JobScanWorker>(
+                        SCAN_INTERVAL_HOURS,
+                        TimeUnit.HOURS
+                    )
                         .setConstraints(networkConstraints())
                         .build()
                     workManager.enqueueUniquePeriodicWork(
                         PERIODIC_WORK_NAME,
-                        ExistingPeriodicWorkPolicy.KEEP,
+                        ExistingPeriodicWorkPolicy.UPDATE,
                         request
                     )
                 } else {

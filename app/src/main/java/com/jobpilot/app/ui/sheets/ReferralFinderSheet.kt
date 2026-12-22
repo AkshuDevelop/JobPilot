@@ -2,6 +2,7 @@ package com.jobpilot.app.ui.sheets
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,11 +15,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.PersonAdd
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -27,6 +30,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,25 +55,25 @@ import com.jobpilot.app.ui.theme.JobPilotTheme
 fun ReferralFinderSheet(
     job: JobEntity,
     onDismiss: () -> Unit,
-    onSearch: suspend (company: String, roleHint: String) -> ReferralSearchResult,
+    onSearch: suspend (company: String, roleHint: String, contactEmail: String, contactName: String) -> ReferralSearchResult,
     onSelectCandidate: (ReferralCandidate) -> Unit
 ) {
     val colors = JobPilotTheme.colors
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var companyInput by remember(job.id) { mutableStateOf(job.company) }
     var isLoading by remember { mutableStateOf(true) }
     var searchResult by remember { mutableStateOf<ReferralSearchResult?>(null) }
+    var showManualForm by remember { mutableStateOf(false) }
 
     var manualName by remember { mutableStateOf("") }
     var manualEmail by remember { mutableStateOf("") }
     var manualLinkedIn by remember { mutableStateOf("") }
-    var refreshTrigger by remember { mutableStateOf(0) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(job.id, refreshTrigger) {
         isLoading = true
-        searchResult = onSearch(companyInput.trim().ifBlank { job.company }, job.title)
+        searchResult = onSearch(job.company, job.title, job.contactEmail, job.contactName)
         isLoading = false
     }
 
@@ -87,100 +91,94 @@ fun ReferralFinderSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column {
-                Text(
-                    text = "Find Referrals",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = "${job.title} · ${job.company.ifBlank { "Company" }}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                OutlinedTextField(
-                    value = companyInput,
-                    onValueChange = { companyInput = it },
-                    label = { Text("Company name") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                SecondaryPillButton(
-                    text = "Search",
-                    leadingIcon = Icons.Outlined.Search,
-                    enabled = !isLoading,
-                    onClick = { refreshTrigger++ }
-                )
-            }
-
-            val linkedInUrl = searchResult?.linkedInSearchUrl.orEmpty()
-            if (linkedInUrl.isNotBlank()) {
-                PrimaryPillButton(
-                    text = "Open LinkedIn People Search",
-                    leadingIcon = Icons.Outlined.OpenInBrowser,
-                    onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(linkedInUrl)))
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Referral Finder",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "${job.title} · ${job.company.ifBlank { "Company" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val linkedInUrl = searchResult?.linkedInSearchUrl.orEmpty()
+                    if (linkedInUrl.isNotBlank()) {
+                        Icon(
+                            imageVector = Icons.Outlined.OpenInBrowser,
+                            contentDescription = "LinkedIn people search",
+                            tint = colors.textSecondary,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(linkedInUrl)))
+                                    }
+                                }
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "Refresh search",
+                        tint = colors.textSecondary,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clickable(enabled = !isLoading) { refreshTrigger++ }
+                    )
+                }
             }
 
             if (isLoading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(100.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.cta
-                    )
+                ArchitecturalCard(modifier = Modifier.fillMaxWidth(), contentPadding = 20.dp) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.cta
+                        )
+                        Text(
+                            text = "Finding recruiters & hiring engineers at ${job.company.ifBlank { "this company" }}...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary
+                        )
+                    }
                 }
             } else {
                 val result = searchResult
                 if (result != null && result.sourcesUsed.isNotEmpty()) {
                     Text(
-                        text = "Sources: ${result.sourcesUsed.joinToString(", ")}",
+                        text = "Auto-discovered via ${result.sourcesUsed.joinToString(", ")}",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textMuted
-                    )
-                }
-                if (result != null && result.errors.isNotEmpty()) {
-                    Text(
-                        text = result.errors.joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.amber
                     )
                 }
 
                 val candidates = result?.candidates.orEmpty()
                 if (candidates.isNotEmpty()) {
-                    SectionHeaderLabel("Discovered Contacts (${candidates.size})")
-                    candidates.forEach { candidate ->
+                    SectionHeaderLabel("Top Matches (${candidates.size})")
+                    candidates.forEachIndexed { idx, candidate ->
                         ArchitecturalCard(
                             modifier = Modifier.fillMaxWidth(),
-                            contentPadding = 14.dp,
-                            onClick = { onSelectCandidate(candidate) }
+                            contentPadding = 14.dp
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                CompanyMonogram(company = candidate.name.ifBlank { job.company }, size = 38.dp)
+                                CompanyMonogram(company = candidate.name.ifBlank { job.company }, size = 40.dp)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = candidate.name.ifBlank { "Hiring Contact" },
@@ -196,86 +194,127 @@ fun ReferralFinderSheet(
                                             .ifBlank { candidate.company },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 StatusPill(
-                                    text = candidate.source.ifBlank { "Draft" },
-                                    containerColor = colors.tile,
-                                    contentColor = colors.textPrimary
+                                    text = if (idx == 0) "Best" else candidate.source.ifBlank { "Web" },
+                                    containerColor = if (idx == 0) colors.emeraldTint else colors.tile,
+                                    contentColor = if (idx == 0) colors.emerald else colors.textSecondary
                                 )
                             }
-                            if (candidate.linkedInUrl.isNotBlank()) {
-                                Spacer(Modifier.height(8.dp))
-                                SecondaryPillButton(
-                                    text = "View LinkedIn",
-                                    leadingIcon = Icons.Outlined.OpenInBrowser,
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse(candidate.linkedInUrl))
-                                            )
-                                        }
-                                    }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PrimaryPillButton(
+                                    text = "Draft Referral",
+                                    leadingIcon = Icons.Outlined.AutoAwesome,
+                                    onClick = { onSelectCandidate(candidate) },
+                                    modifier = Modifier.weight(1f)
                                 )
+                                if (candidate.linkedInUrl.isNotBlank()) {
+                                    SecondaryPillButton(
+                                        text = "Profile",
+                                        leadingIcon = Icons.Outlined.OpenInBrowser,
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(candidate.linkedInUrl))
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 } else {
-                    ArchitecturalCard(contentPadding = 14.dp, modifier = Modifier.fillMaxWidth()) {
+                    ArchitecturalCard(contentPadding = 16.dp, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "No contacts returned from API search. Add a Serper or Apollo.io key in Profile, open LinkedIn People Search above, or enter a contact manually below.",
+                            text = "No public contacts found automatically for ${job.company.ifBlank { "this company" }} yet. Tap below to draft a general outreach note or open LinkedIn.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        PrimaryPillButton(
+                            text = "Draft General Referral",
+                            leadingIcon = Icons.Outlined.AutoAwesome,
+                            onClick = {
+                                onSelectCandidate(
+                                    ReferralCandidate(
+                                        name = "Hiring Team",
+                                        title = job.title,
+                                        company = job.company,
+                                        linkedInUrl = searchResult?.linkedInSearchUrl.orEmpty(),
+                                        email = job.contactEmail,
+                                        source = "Template",
+                                        snippet = ""
+                                    )
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
             }
 
-            SectionHeaderLabel("Add Contact Manually")
-            ArchitecturalCard(contentPadding = 14.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = manualName,
-                        onValueChange = { manualName = it },
-                        label = { Text("Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = manualEmail,
-                        onValueChange = { manualEmail = it },
-                        label = { Text("Email (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = manualLinkedIn,
-                        onValueChange = { manualLinkedIn = it },
-                        label = { Text("LinkedIn URL (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    PrimaryPillButton(
-                        text = "Create Referral Draft",
-                        leadingIcon = Icons.Outlined.PersonAdd,
-                        enabled = manualName.isNotBlank() || manualEmail.isNotBlank(),
-                        onClick = {
-                            onSelectCandidate(
-                                ReferralCandidate(
-                                    name = manualName.trim().ifBlank { "Hiring Team" },
-                                    title = "",
-                                    company = companyInput.trim().ifBlank { job.company },
-                                    linkedInUrl = manualLinkedIn.trim(),
-                                    email = manualEmail.trim(),
-                                    source = "Manual",
-                                    snippet = ""
+            // Collapsed secondary option for manual entry
+            Text(
+                text = if (showManualForm) "Hide manual contact form" else "+ Add someone manually",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textSecondary,
+                modifier = Modifier
+                    .clickable { showManualForm = !showManualForm }
+                    .padding(vertical = 4.dp)
+            )
+
+            if (showManualForm) {
+                ArchitecturalCard(contentPadding = 14.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = manualName,
+                            onValueChange = { manualName = it },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = manualEmail,
+                            onValueChange = { manualEmail = it },
+                            label = { Text("Email (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = manualLinkedIn,
+                            onValueChange = { manualLinkedIn = it },
+                            label = { Text("LinkedIn URL (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        PrimaryPillButton(
+                            text = "Create Referral Draft",
+                            leadingIcon = Icons.Outlined.PersonAdd,
+                            enabled = manualName.isNotBlank() || manualEmail.isNotBlank(),
+                            onClick = {
+                                onSelectCandidate(
+                                    ReferralCandidate(
+                                        name = manualName.trim().ifBlank { "Hiring Team" },
+                                        title = "",
+                                        company = job.company,
+                                        linkedInUrl = manualLinkedIn.trim(),
+                                        email = manualEmail.trim(),
+                                        source = "Manual",
+                                        snippet = ""
+                                    )
                                 )
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }

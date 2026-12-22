@@ -6,12 +6,11 @@ import com.jobpilot.app.data.model.GeminiEvaluationResult
 import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.data.security.SecureKeyVault
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -24,11 +23,23 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.SocketTimeoutException
+
+/**
+ * Live Gemini model metadata returned by [GeminiClient.fetchAvailableModels].
+ */
+@Serializable
+data class GeminiModelInfo(
+    val id: String,
+    val displayName: String,
+    val description: String = ""
+)
 
 /**
  * Single-call Gemini client using BYO API key from [SecureKeyVault].
  * Default model: `gemini-3.5-flash-lite` (switchable via [activeModel] / [setModel]).
- * Loads `assets/resume-tailor-skill.md` lazily and caches it as `system_instruction`.
+ * Includes automatic retry + backoff on HTTP 503/429/5xx/timeouts and single fallback
+ * to healthy sibling flash models, plus strict candidate identity guardrails.
  */
 class GeminiClient(
     private val context: Context,
@@ -75,9 +86,73 @@ class GeminiClient(
     }
 
     /**
+     * Discovers all live `generateContent`-capable models available to the user's API key.
+     */
+    suspend fun fetchAvailableModels(): Result<List<GeminiModelInfo>> = withContext(Dispatchers.IO) {
+        val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
+        val url = "$GEMINI_BASE_URL/models?key=$apiKey"
+        val request = Request.Builder().url(url).get().build()
+
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val apiMessage = extractApiError(rawBody)
+                    return@withContext Result.failure(
+                        IOException("Could not fetch models (HTTP ${response.code}): $apiMessage")
+                    )
+                }
+
+                val root = json.parseToJsonElement(rawBody).jsonObject
+                val modelsArray = root["models"]?.jsonArray ?: return@withContext Result.success(emptyList())
+                val parsed = modelsArray.mapNotNull { el ->
+                    val obj = el.jsonObject
+                    val methods = obj["supportedGenerationMethods"]?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        .orEmpty()
+                    if ("generateContent" !in methods) return@mapNotNull null
+
+                    val rawName = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val id = rawName.removePrefix("models/").trim()
+                    if (id.isBlank()) return@mapNotNull null
+
+                    val displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { id }
+                    val description = obj["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().take(120)
+                    GeminiModelInfo(id = id, displayName = displayName, description = description)
+                }.distinctBy { it.id }
+
+                val sorted = parsed.sortedWith(
+                    compareBy<GeminiModelInfo> { modelPriority(it.id) }
+                        .thenByDescending { it.id }
+                )
+                Result.success(sorted)
+            }
+        } catch (e: IOException) {
+            Result.failure(IOException("Network error fetching Gemini models: ${e.message ?: "check connection"}", e))
+        } catch (e: Exception) {
+            Result.failure(IOException("Unexpected error fetching models: ${e.message}", e))
+        }
+    }
+
+    private fun modelPriority(id: String): Int {
+        val lower = id.lowercase()
+        return when {
+            lower == "gemini-3.5-flash-lite" -> 0
+            lower.contains("3.5") && lower.contains("flash") -> 1
+            lower.contains("flash-lite") -> 2
+            lower.contains("flash") -> 3
+            lower.contains("pro") -> 4
+            lower.contains("helium") || lower.contains("hydrogen") || lower.contains("exp") -> 5
+            else -> 6
+        }
+    }
+
+    /**
      * Combines JD scoring, Role-Mode selection, Red Flag detection, keyword benchmarking,
-     * tailored 1-page Resume JSON, anti-slop change log, and cold email / referral draft
+     * tailored 1-page Resume JSON, anti-slop change log, and human-sounding email/referral drafts
      * into ONE single structured Gemini call per qualifying job.
+     *
+     * Enforces a HARD IDENTITY GUARD so Gemini never hallucinates another person's name/email.
      */
     suspend fun evaluateAndTailorJob(
         job: JobEntity,
@@ -85,10 +160,14 @@ class GeminiClient(
         benchmarkContext: String
     ): Result<GeminiEvaluationResult> = withContext(Dispatchers.IO) {
         val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
+        val realName = EmailDraftBuilder.resolveRealName(masterResume, "", keyVault.gmailAccountEmail)
+        val realEmail = masterResume.email.trim().ifBlank { keyVault.gmailAccountEmail.trim() }
+        val hasConcreteName = realName != "Your Name"
         val masterJson = json.encodeToString(masterResume)
 
         val prompt = buildString {
             appendLine("Evaluate this job against the candidate's Master Resume and return ONE strict JSON object.")
+            appendLine("CRITICAL IDENTITY RULE: You MUST write strictly as \"$realName\"${if (realEmail.isNotBlank()) " (\"$realEmail\")" else ""}. NEVER invent, substitute, or hallucinate any other person's name or email (never write \"Ankush\" or any placeholder name!).")
             appendLine("Follow every guardrail in system_instruction: strict honesty trace (ZERO invented numbers/skills/titles), every listed skill must appear in at least one project or experience bullet, 3-part Anti-Slop Audit (no cliches, no repeated leading verbs, no participial tails, no em dashes), and Indian resume format conventions.")
             appendLine()
             appendLine("=== TARGET JOB ===")
@@ -117,12 +196,12 @@ class GeminiClient(
             appendLine("- redFlags: list any unpaid work, training bond, fee/deposit, commission-only, or suspicious terms found in the JD (empty array if none).")
             appendLine("- tailoredResume.skillLines: categorized plain-text lines (\"Languages\", \"Frameworks & Libraries\", \"Tools & Infrastructure\", \"AI & Data\"). Omit empty categories. Every skill MUST be evidenced in tailoredResume.projects or tailoredResume.experiences.")
             appendLine("- tailoredResume.projects: 2-3 highest-scoring projects, each with 2-3 verifiable bullets.")
-            appendLine("- emailSubject/emailBody: genuinely human-written, first-person developer cold email (100-170 words) directly elaborating on the candidate's real matching projects, stack, and implementation details from Master Resume. Sound like a real engineer reaching out, NOT a bot. ZERO AI cliches (never write \"I am thrilled\", \"I am excited to apply\", \"leverage my skills\", \"dynamic environment\", \"delve\", \"passionate\", \"synergy\", \"fast-paced\", or em dashes).")
-            appendLine("- referralDraftSubject/referralDraftBody: short, conversational, genuinely human first-person referral note referencing 1-2 real matching projects from Master Resume (never auto-sent; user must approve). ZERO AI cliches or em dashes.")
+            appendLine("- emailSubject/emailBody: genuinely human-written, first-person developer cold email (100-170 words) directly elaborating on the candidate's real matching projects, stack, and implementation details from Master Resume. Sound like a real engineer reaching out, NOT a bot. Sign off strictly as \"$realName\". ZERO AI cliches (never write \"I am thrilled\", \"I am excited to apply\", \"leverage my skills\", \"dynamic environment\", \"delve\", \"passionate\", \"synergy\", \"fast-paced\", or em dashes).")
+            appendLine("- referralDraftSubject/referralDraftBody: short, conversational, genuinely human first-person referral note referencing 1-2 real matching projects from Master Resume (never auto-sent; user must approve). Sign off strictly as \"$realName\". ZERO AI cliches or em dashes.")
             appendLine("- Return raw JSON only. No markdown fences or prose outside the JSON object.")
         }
 
-        val responseText = executeGenerateContent(
+        val (responseText, _) = executeGenerateContentWithResilience(
             apiKey = apiKey,
             systemInstruction = getSkillInstruction(),
             userPrompt = prompt,
@@ -130,7 +209,98 @@ class GeminiClient(
             temperature = 0.2
         ).getOrElse { return@withContext Result.failure(it) }
 
-        decodeJsonPayload<GeminiEvaluationResult>(responseText)
+        val decoded = decodeJsonPayload<GeminiEvaluationResult>(responseText)
+            .getOrElse { return@withContext Result.failure(it) }
+
+        // Post-process HARD IDENTITY GUARD: force-override name, email, contactLine, and sign-offs
+        val guarded = enforceIdentityGuard(
+            result = decoded,
+            masterResume = masterResume,
+            realName = if (hasConcreteName) realName else decoded.tailoredResume.fullName.ifBlank { realName },
+            realEmail = realEmail,
+            job = job
+        )
+        Result.success(guarded)
+    }
+
+    private fun enforceIdentityGuard(
+        result: GeminiEvaluationResult,
+        masterResume: ResumeProfileData,
+        realName: String,
+        realEmail: String,
+        job: JobEntity
+    ): GeminiEvaluationResult {
+        val safeName = realName.trim()
+        val safeEmail = realEmail.trim()
+        val baseResume = result.tailoredResume
+        val finalLocation = baseResume.location.ifBlank { masterResume.location }
+        val finalPhone = baseResume.phone.ifBlank { masterResume.phone }
+        val finalLinkedIn = baseResume.linkedIn.ifBlank { masterResume.linkedIn }
+        val finalGithub = baseResume.github.ifBlank { masterResume.github }
+        val finalPortfolio = baseResume.portfolio.ifBlank { masterResume.portfolio }
+
+        val contactLine = listOf(finalLocation, safeEmail, finalPhone, finalLinkedIn, finalGithub, finalPortfolio)
+            .filter { it.isNotBlank() }
+            .joinToString(" | ")
+
+        val guardedResume = baseResume.copy(
+            fullName = safeName,
+            email = safeEmail,
+            phone = finalPhone,
+            location = finalLocation,
+            linkedIn = finalLinkedIn,
+            github = finalGithub,
+            portfolio = finalPortfolio,
+            contactLine = contactLine
+        )
+
+        val fixedEmailBody = sanitizeSignOff(
+            body = result.emailBody,
+            realName = safeName,
+            fallback = {
+                EmailDraftBuilder.buildColdApplicationEmail(job, masterResume, safeName, safeEmail).second
+            }
+        )
+        val fixedEmailSubject = result.emailSubject.replace(Regex("\\bAnkush\\b", RegexOption.IGNORE_CASE), safeName)
+            .ifBlank { EmailDraftBuilder.buildColdApplicationEmail(job, masterResume, safeName, safeEmail).first }
+
+        val fixedRefBody = sanitizeSignOff(
+            body = result.referralDraftBody,
+            realName = safeName,
+            fallback = {
+                EmailDraftBuilder.buildReferralEmail(job.company, job.title, result.contactName, masterResume, safeName).second
+            }
+        )
+        val fixedRefSubject = result.referralDraftSubject.replace(Regex("\\bAnkush\\b", RegexOption.IGNORE_CASE), safeName)
+            .ifBlank { EmailDraftBuilder.buildReferralEmail(job.company, job.title, result.contactName, masterResume, safeName).first }
+
+        return result.copy(
+            tailoredResume = guardedResume,
+            emailSubject = fixedEmailSubject,
+            emailBody = fixedEmailBody,
+            referralDraftSubject = fixedRefSubject,
+            referralDraftBody = fixedRefBody
+        )
+    }
+
+    private fun sanitizeSignOff(
+        body: String,
+        realName: String,
+        fallback: () -> String
+    ): String {
+        val trimmed = body.trim()
+        if (trimmed.isBlank()) return fallback()
+        // Never allow hallucinated "Ankush" unless the user's real name actually contains it
+        val cleaned = if (!realName.contains("Ankush", ignoreCase = true)) {
+            trimmed.replace(Regex("\\bAnkush\\b", RegexOption.IGNORE_CASE), realName)
+        } else {
+            trimmed
+        }
+        return if (realName.isNotBlank() && realName != "Your Name" && !cleaned.contains(realName, ignoreCase = true)) {
+            "$cleaned\n\nBest,\n$realName"
+        } else {
+            cleaned
+        }
     }
 
     /**
@@ -152,7 +322,7 @@ class GeminiClient(
             appendLine("Return raw JSON only. Omit nothing factual; use empty strings/arrays when absent.")
         }
 
-        val responseText = executeGenerateContent(
+        val (responseText, _) = executeGenerateContentWithResilience(
             apiKey = apiKey,
             systemInstruction = "You are a precise resume parser. Extract structured facts verbatim with zero hallucination.",
             userPrompt = prompt,
@@ -182,13 +352,13 @@ class GeminiClient(
             appendLine(userMessage.trim())
         }
 
-        executeGenerateContent(
+        executeGenerateContentWithResilience(
             apiKey = apiKey,
             systemInstruction = "You are JobPilot, a concise, practical, anti-slop job-search assistant inside an Android app. Give direct, actionable advice grounded in the user's real workspace context. Never invent jobs, stats, or credentials.",
             userPrompt = prompt,
             jsonMode = false,
             temperature = 0.35
-        )
+        ).map { it.first }
     }
 
     /**
@@ -220,7 +390,7 @@ class GeminiClient(
             appendLine("Return a flat JSON object of { \"fieldKey\": \"value\" } only.")
         }
 
-        val responseText = executeGenerateContent(
+        val (responseText, _) = executeGenerateContentWithResilience(
             apiKey = apiKey,
             systemInstruction = "You are a truthful job application form-fill assistant. Never fabricate facts, legal declarations, or sensitive personal identifiers.",
             userPrompt = prompt,
@@ -241,32 +411,116 @@ class GeminiClient(
     }
 
     /**
-     * Sends a tiny JSON ping to the currently selected [activeModel] and reports latency or error.
+     * Sends a tiny JSON ping to the selected model (with automatic fallback reporting)
+     * and reports which model answered + latency.
      */
     suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
-        val model = activeModel
+        val primary = activeModel.ifBlank { DEFAULT_MODEL }
         val startMs = System.currentTimeMillis()
-        executeGenerateContent(
+        executeGenerateContentWithResilience(
             apiKey = apiKey,
             systemInstruction = "Respond strictly with JSON.",
             userPrompt = "Return {\"status\":\"ok\"}.",
             jsonMode = true,
             temperature = 0.0
-        ).map {
+        ).map { (_, usedModel) ->
             val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            "Connected to $model (${elapsedMs}ms)"
+            if (usedModel == primary) {
+                "Connected to $usedModel (${elapsedMs}ms)"
+            } else {
+                "Connected via fallback $usedModel (${elapsedMs}ms; $primary unavailable)"
+            }
         }
     }
 
-    private fun executeGenerateContent(
+    /**
+     * Retries transient errors (503, 429, 500, 502, 504, SocketTimeoutException) up to 2 times
+     * with backoff (900ms, 1800ms), then falls back to healthy sibling flash models.
+     * Returns `Pair(responseText, modelIdUsed)`.
+     */
+    private suspend fun executeGenerateContentWithResilience(
         apiKey: String,
         systemInstruction: String,
         userPrompt: String,
         jsonMode: Boolean,
         temperature: Double
-    ): Result<String> {
-        val model = activeModel.ifBlank { DEFAULT_MODEL }
+    ): Result<Pair<String, String>> {
+        val primary = activeModel.ifBlank { DEFAULT_MODEL }
+        val candidateModels = buildList {
+            add(primary)
+            FALLBACK_CHAIN.forEach { if (it != primary) add(it) }
+        }.take(4)
+
+        val triedModels = mutableListOf<String>()
+        var lastError: Throwable? = null
+
+        for (model in candidateModels) {
+            triedModels += model
+            val maxRetries = if (model == primary) 2 else 1
+            for (attempt in 0..maxRetries) {
+                val (result, httpCode, isTimeout) = executeSingleCall(
+                    apiKey = apiKey,
+                    model = model,
+                    systemInstruction = systemInstruction,
+                    userPrompt = userPrompt,
+                    jsonMode = jsonMode,
+                    temperature = temperature
+                )
+                if (result.isSuccess) {
+                    return Result.success(result.getOrThrow() to model)
+                }
+
+                lastError = result.exceptionOrNull()
+                val isAuthError = httpCode == 401 || httpCode == 403
+                if (isAuthError) {
+                    // API key rejected; no point retrying or falling back
+                    return Result.failure(lastError ?: IOException("Gemini API key rejected."))
+                }
+
+                val isRetryable = httpCode in RETRYABLE_HTTP_CODES || isTimeout
+                if (isRetryable && attempt < maxRetries) {
+                    delay(if (attempt == 0) 900L else 1800L)
+                    continue
+                }
+                break
+            }
+
+            // Only fall back to next model if failure was 503/404/429/5xx/timeout
+            val errMsg = lastError?.message.orEmpty()
+            val shouldFallback = errMsg.contains("503") ||
+                errMsg.contains("404") ||
+                errMsg.contains("429") ||
+                errMsg.contains("500") ||
+                errMsg.contains("502") ||
+                errMsg.contains("504") ||
+                errMsg.contains("timed out", ignoreCase = true)
+            if (!shouldFallback) break
+        }
+
+        val finalMsg = buildString {
+            append(lastError?.message ?: "Gemini request failed.")
+            if (triedModels.size > 1) {
+                append(" (Tried: ${triedModels.joinToString(" -> ")})")
+            }
+        }
+        return Result.failure(IOException(finalMsg, lastError))
+    }
+
+    private data class SingleCallOutcome(
+        val result: Result<String>,
+        val httpCode: Int = 0,
+        val isTimeout: Boolean = false
+    )
+
+    private fun executeSingleCall(
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        userPrompt: String,
+        jsonMode: Boolean,
+        temperature: Double
+    ): SingleCallOutcome {
         val url = "$GEMINI_BASE_URL/models/$model:generateContent?key=$apiKey"
         val requestBodyJson = buildJsonObject {
             put("system_instruction", buildJsonObject {
@@ -303,11 +557,13 @@ class GeminiClient(
                     val friendly = when (response.code) {
                         400 -> "Gemini request error (400): $apiMessage"
                         401, 403 -> "Gemini API key rejected (${response.code}). Check your key in Profile -> BYO Engine."
-                        429 -> "Gemini API quota exceeded (429). Please wait or check your billing/quota."
-                        in 500..599 -> "Gemini service temporarily unavailable (${response.code}). Try again shortly."
+                        404 -> "Model '$model' not found (404): $apiMessage"
+                        429 -> "Gemini API quota exceeded (429) on $model."
+                        503 -> "Gemini model $model overloaded (503)."
+                        in 500..599 -> "Gemini service unavailable (${response.code}) on $model."
                         else -> "Gemini HTTP ${response.code}: $apiMessage"
                     }
-                    return Result.failure(IOException(friendly))
+                    return SingleCallOutcome(Result.failure(IOException(friendly)), httpCode = response.code)
                 }
 
                 val root = json.parseToJsonElement(rawBody).jsonObject
@@ -315,13 +571,15 @@ class GeminiClient(
                 if (candidates.isNullOrEmpty()) {
                     val blockReason = root["promptFeedback"]?.jsonObject
                         ?.get("blockReason")?.jsonPrimitive?.contentOrNull
-                    return Result.failure(
-                        IOException(
-                            if (!blockReason.isNullOrBlank()) {
-                                "Gemini returned no response (blocked: $blockReason)."
-                            } else {
-                                "Gemini returned an empty response."
-                            }
+                    return SingleCallOutcome(
+                        Result.failure(
+                            IOException(
+                                if (!blockReason.isNullOrBlank()) {
+                                    "Gemini returned no response (blocked: $blockReason)."
+                                } else {
+                                    "Gemini returned an empty response."
+                                }
+                            )
                         )
                     )
                 }
@@ -334,15 +592,24 @@ class GeminiClient(
                     .orEmpty()
 
                 if (text.isBlank()) {
-                    Result.failure(IOException("Gemini response did not contain text output."))
+                    SingleCallOutcome(Result.failure(IOException("Gemini response did not contain text output.")))
                 } else {
-                    Result.success(text)
+                    SingleCallOutcome(Result.success(text), httpCode = response.code)
                 }
             }
+        } catch (e: SocketTimeoutException) {
+            SingleCallOutcome(
+                Result.failure(IOException("Gemini request timed out on $model.", e)),
+                isTimeout = true
+            )
         } catch (e: IOException) {
-            Result.failure(IOException("Network error calling Gemini: ${e.message ?: "check connection"}", e))
+            SingleCallOutcome(
+                Result.failure(IOException("Network error calling Gemini: ${e.message ?: "check connection"}", e))
+            )
         } catch (e: Exception) {
-            Result.failure(IOException("Unexpected Gemini error: ${e.message ?: e::class.java.simpleName}", e))
+            SingleCallOutcome(
+                Result.failure(IOException("Unexpected Gemini error: ${e.message ?: e::class.java.simpleName}", e))
+            )
         }
     }
 
@@ -359,7 +626,6 @@ class GeminiClient(
         return runCatching {
             json.decodeFromString<T>(cleaned)
         }.recoverCatching { err ->
-            // Attempt to extract first {...} block in case the model wrapped output in text
             val start = cleaned.indexOf('{')
             val end = cleaned.lastIndexOf('}')
             if (start >= 0 && end > start) {
@@ -391,6 +657,13 @@ class GeminiClient(
             "gemini-2.5-flash-lite",
             "gemini-2.0-flash"
         )
+        private val FALLBACK_CHAIN = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-2.5-flash"
+        )
+        private val RETRYABLE_HTTP_CODES = setOf(429, 500, 502, 503, 504)
         private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
         private const val SKILL_ASSET_PATH = "resume-tailor-skill.md"
         private const val MAX_JD_CHARS = 12_000

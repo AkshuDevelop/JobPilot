@@ -247,36 +247,79 @@ fun ProfileScreen(
                     )
                 }
 
-                // Live APK SHA-1 fingerprint card for fixing DEVELOPER_ERROR 10
-                ArchitecturalCard(contentPadding = 14.dp) {
-                    Text(
-                        text = "ANDROID OAUTH SHA-1 FINGERPRINT",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textMuted
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = appSigningSha1.ifBlank { "Unavailable on this build" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textPrimary
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "To fix DEVELOPER_ERROR 10: 1) Enable Gmail API in Google Cloud Console. 2) Create an Android OAuth Client for com.jobpilot.app with the SHA-1 below. 3) Add your email as a Test User.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted
-                    )
-                    if (appSigningSha1.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
+                // Live Gmail OAuth status & SHA-1 fingerprint card
+                ArchitecturalCard(
+                    containerColor = if (keyVaultStatus.gmailConnected) colors.emeraldTint else colors.amberTint,
+                    borderColor = if (keyVaultStatus.gmailConnected) {
+                        colors.emerald.copy(alpha = 0.25f)
+                    } else {
+                        colors.amber.copy(alpha = 0.25f)
+                    },
+                    contentPadding = 14.dp
+                ) {
+                    if (keyVaultStatus.gmailConnected) {
+                        Text(
+                            text = "GMAIL CONNECTED",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.emerald
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = keyVaultStatus.gmailEmail.ifBlank { "Connected" },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.emerald
+                        )
+                        Spacer(Modifier.height(8.dp))
                         SecondaryPillButton(
-                            text = "Copy SHA-1",
-                            leadingIcon = Icons.Outlined.ContentCopy,
-                            onClick = {
-                                clipboard.setText(AnnotatedString(appSigningSha1))
-                                onCopySha1Feedback()
-                            },
+                            text = "Disconnect Gmail",
+                            onClick = onConnectOrDisconnectGmail,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    } else {
+                        Text(
+                            text = "GMAIL NOT CONNECTED",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.amber
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Package: com.jobpilot.app",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.amber
+                        )
+                        Text(
+                            text = "SHA-1: ${appSigningSha1.ifBlank { "Unavailable on this build" }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.amber
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Register package + SHA-1 in Google Cloud Console (Android OAuth Client + Gmail API) to fix DEVELOPER_ERROR 10.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.amber.copy(alpha = 0.9f)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SecondaryPillButton(
+                                text = "Connect Gmail",
+                                onClick = onConnectOrDisconnectGmail,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (appSigningSha1.isNotBlank()) {
+                                SecondaryPillButton(
+                                    text = "Copy SHA-1",
+                                    leadingIcon = Icons.Outlined.ContentCopy,
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(appSigningSha1))
+                                        onCopySha1Feedback()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -393,7 +436,7 @@ fun ProfileScreen(
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                     ToggleRow(
-                        title = "Auto-scan every 12h",
+                        title = "Every 5 hours with job alerts",
                         checked = settings.autoScanEnabled,
                         onCheckedChange = onAutoScanChange
                     )

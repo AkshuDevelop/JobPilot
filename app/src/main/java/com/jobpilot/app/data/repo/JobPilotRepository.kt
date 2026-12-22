@@ -55,6 +55,10 @@ class JobPilotRepository(
     val settings: Flow<UserSettings> = preferences.settings
     val keyVaultStatus: StateFlow<KeyVaultStatus> = keyVault.status
 
+    @Volatile
+    var lastScanInsertedJobs: List<JobEntity> = emptyList()
+        private set
+
     val jobsWithApplications: Flow<List<JobWithApplication>> =
         jobDao.observeJobsWithApplications().map { list ->
             list.map { JobWithApplication(job = it.job, application = it.application) }
@@ -116,69 +120,74 @@ class JobPilotRepository(
      * Existing jobs are never overwritten or re-scored. Newly inserted jobs receive an instant
      * local scam/validity check + baseline match score so they never sit at "Unscored".
      */
-    suspend fun ingestDiscoveredJobs(discovered: List<DiscoveredJob>): Int = withContext(Dispatchers.IO) {
-        val currentSettings = preferences.getSettingsSnapshot()
-        val resume = resumeProfileDao.getProfile()
-        val targetRoles = parseRoles(currentSettings.targetRoles)
-        val preferredLocs = LocationClusterHelper.parseLocationList(currentSettings.preferredLocations)
-
-        var inserted = 0
-        val now = System.currentTimeMillis()
-        for (item in discovered) {
-            if (item.title.isBlank() && item.url.isBlank()) continue
-            val hash = normalizeAndHash(item.url, item.company, item.title)
-            if (jobDao.existsByHash(hash)) continue
-
-            val cleanTitle = item.title.trim().ifBlank { "Untitled Role" }
-            val cleanCompany = item.company.trim()
-            val cleanSource = item.source.trim().ifBlank { "Web" }
-            val cleanUrl = item.url.trim()
-            val cleanDesc = item.description.trim()
-            val cleanEmail = item.contactEmail.trim()
-
-            val validity = JobValidityChecker.evaluate(
-                title = cleanTitle,
-                company = cleanCompany,
-                location = item.location.trim(),
-                url = cleanUrl,
-                source = cleanSource,
-                description = cleanDesc,
-                contactEmail = cleanEmail,
-                isRemote = item.isRemote,
-                resume = resume,
-                targetRoles = targetRoles,
-                preferredLocations = preferredLocs,
-                expandNearby = currentSettings.expandNearbyCities,
-                includeRemote = currentSettings.includeRemote
-            )
-
-            val entity = JobEntity(
-                normalizedUrlHash = hash,
-                title = cleanTitle,
-                company = cleanCompany,
-                location = item.location.trim(),
-                source = cleanSource,
-                url = cleanUrl,
-                description = cleanDesc,
-                matchScore = validity.matchScore,
-                matchRationale = validity.matchRationale,
-                isRemote = item.isRemote,
-                isNcr = item.isNcr,
-                hasRedFlags = validity.redFlags.isNotEmpty(),
-                redFlagsJson = json.encodeToString(validity.redFlags),
-                validityStatus = validity.status,
-                contactEmail = cleanEmail,
-                contactName = item.contactName.trim(),
-                createdAt = now,
-                updatedAt = now
-            )
-            val rowId = jobDao.insertIgnore(entity)
-            if (rowId != -1L) {
-                inserted++
-            }
-        }
-        inserted
+    suspend fun ingestDiscoveredJobs(discovered: List<DiscoveredJob>): Int {
+        return ingestDiscoveredJobsReturning(discovered).size
     }
+
+    suspend fun ingestDiscoveredJobsReturning(discovered: List<DiscoveredJob>): List<JobEntity> =
+        withContext(Dispatchers.IO) {
+            val currentSettings = preferences.getSettingsSnapshot()
+            val resume = resumeProfileDao.getProfile()
+            val targetRoles = parseRoles(currentSettings.targetRoles)
+            val preferredLocs = LocationClusterHelper.parseLocationList(currentSettings.preferredLocations)
+
+            val insertedJobs = mutableListOf<JobEntity>()
+            val now = System.currentTimeMillis()
+            for (item in discovered) {
+                if (item.title.isBlank() && item.url.isBlank()) continue
+                val hash = normalizeAndHash(item.url, item.company, item.title)
+                if (jobDao.existsByHash(hash)) continue
+
+                val cleanTitle = item.title.trim().ifBlank { "Untitled Role" }
+                val cleanCompany = item.company.trim()
+                val cleanSource = item.source.trim().ifBlank { "Web" }
+                val cleanUrl = item.url.trim()
+                val cleanDesc = item.description.trim()
+                val cleanEmail = item.contactEmail.trim()
+
+                val validity = JobValidityChecker.evaluate(
+                    title = cleanTitle,
+                    company = cleanCompany,
+                    location = item.location.trim(),
+                    url = cleanUrl,
+                    source = cleanSource,
+                    description = cleanDesc,
+                    contactEmail = cleanEmail,
+                    isRemote = item.isRemote,
+                    resume = resume,
+                    targetRoles = targetRoles,
+                    preferredLocations = preferredLocs,
+                    expandNearby = currentSettings.expandNearbyCities,
+                    includeRemote = currentSettings.includeRemote
+                )
+
+                val entity = JobEntity(
+                    normalizedUrlHash = hash,
+                    title = cleanTitle,
+                    company = cleanCompany,
+                    location = item.location.trim(),
+                    source = cleanSource,
+                    url = cleanUrl,
+                    description = cleanDesc,
+                    matchScore = validity.matchScore,
+                    matchRationale = validity.matchRationale,
+                    isRemote = item.isRemote,
+                    isNcr = item.isNcr,
+                    hasRedFlags = validity.redFlags.isNotEmpty(),
+                    redFlagsJson = json.encodeToString(validity.redFlags),
+                    validityStatus = validity.status,
+                    contactEmail = cleanEmail,
+                    contactName = item.contactName.trim(),
+                    createdAt = now,
+                    updatedAt = now
+                )
+                val rowId = jobDao.insertIgnore(entity)
+                if (rowId != -1L) {
+                    insertedJobs.add(entity.copy(id = rowId))
+                }
+            }
+            insertedJobs
+        }
 
     suspend fun rescoreAllJobsLocally(): Int = withContext(Dispatchers.IO) {
         val currentSettings = preferences.getSettingsSnapshot()
@@ -288,13 +297,15 @@ class JobPilotRepository(
             }
         }
 
-        val inserted = ingestDiscoveredJobs(collected)
+        val insertedJobs = ingestDiscoveredJobsReturning(collected)
+        lastScanInsertedJobs = insertedJobs
         ScanSummary(
             fetchedCount = collected.size,
-            insertedCount = inserted,
-            duplicateCount = (collected.size - inserted).coerceAtLeast(0),
+            insertedCount = insertedJobs.size,
+            duplicateCount = (collected.size - insertedJobs.size).coerceAtLeast(0),
             sourcesSucceeded = succeeded,
-            errors = errors
+            errors = errors,
+            insertedJobIds = insertedJobs.map { it.id }
         )
     }
 

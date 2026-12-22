@@ -2,6 +2,23 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.3.0] - 2026-12-22
+
+### Added
+- **India-Focused Public ATS Boards & Zero-Key Web Search (`FeedScanner`)**: Added direct, zero-API-key concurrent scanning for Greenhouse, Lever, and Ashby job boards of India & India-hiring tech companies, plus zero-key DuckDuckGo HTML public search (`linkedin.com/jobs`, `internshala.com`, `wellfound.com`, `naukri.com`, `unstop.com`) using expanded metro clusters.
+- **Smart Location Noise Filter**: Filters out strictly Germany/EU/Canada/US-only postings that aren't worldwide remote and don't match preferred locations.
+- **5-Hour Auto-Scan & Rich Job Notifications (`JobScanWorker` + `JobNotificationHelper`)**: Upgraded background scanning from every 12 hours to every **5 hours** with rich Android notifications (channel `jobpilot_new_jobs`, `BigTextStyle` top 3 matches, runtime `POST_NOTIFICATIONS` request on Android 13+).
+- **Hard Identity Guard (`GeminiClient` + `TailoringPipeline`)**: Enforces the authoritative user identity strictly from Master Resume / connected Gmail account — prevents hallucinated names/emails in tailored resumes, cold emails, and referral drafts.
+- **Live Gemini Model Discovery + 503 Auto-Retry/Fallback**: Added **`Fetch Live Models`** (`GET /v1beta/models`) showing all models available to your API key, automatic retry with backoff on HTTP `503`/`429`/`500`/`502`/`504`, and automatic fallback across healthy fast models so Smart Apply stays resilient.
+- **Human-Sounding Deterministic Fallback Draft Builder (`EmailDraftBuilder`)**: Ensures **Send Email** and referral drafts are never blank even when offline or if Gemini returns 503 — generates natural first-person drafts referencing real matching projects/skills and signing off with your real name.
+- **Fully Automated Referral Finder (`ReferralFinder` + `WebPeopleSearch`)**: Automatically combines job contact metadata, optional Apollo.io, Serper LinkedIn dorks, and zero-key DuckDuckGo public LinkedIn search, auto-ranking contacts by role relevance with one-tap **Draft Referral**.
+- **Header Save Icon + `Open Link` Tile**: Moved Save/Saved to a compact header bookmark icon on job cards; the 3 action tiles are now **`Smart Apply`** | **`Referral`** | **`Open Link`**.
+- **Full-Screen Scrollable Smart Apply**: Replaced `ModalBottomSheet` drag wrapper with a full-screen `Dialog` and proper WebView touch handling so scrolling inside job portals is smooth; always pre-populates recipient, subject, and body in **Send Email**.
+- **Gmail Connection Status Clarity**: Explicit emerald `Connected: <email>` vs amber `Not Connected` card with live `SHA-1` copy and `com.jobpilot.app` registration note.
+
+### Fixed
+- **Database Preservation**: Added non-destructive `MIGRATION_1_2` so existing installs migrate cleanly without wiping Master Resume, saved jobs, applications, or referrals.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

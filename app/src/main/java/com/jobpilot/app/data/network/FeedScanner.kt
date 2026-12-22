@@ -2,65 +2,409 @@ package com.jobpilot.app.data.network
 
 import com.jobpilot.app.data.model.DiscoveredJob
 import com.jobpilot.app.data.model.LocationClusterHelper
+import com.jobpilot.app.data.model.ReferralCandidate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class FeedScanner(
     private val httpClient: OkHttpClient
 ) {
+    private val shortClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .callTimeout(11, TimeUnit.SECONDS)
+            .build()
+    }
+
     suspend fun scanFreeFeeds(
         targetRoles: List<String>,
         preferredLocations: String = "",
         expandNearby: Boolean = true,
         includeRemote: Boolean = true,
-        maxPerFeed: Int = 25
+        maxPerFeed: Int = 35
     ): List<DiscoveredJob> = withContext(Dispatchers.IO) {
         val keywords = targetRoles
             .map { it.trim().lowercase(Locale.US) }
             .filter { it.isNotBlank() }
-
-        val remotiveJobs = runCatching {
-            fetchRemotiveJobs(keywords.firstOrNull().orEmpty(), maxPerFeed)
-        }.getOrDefault(emptyList())
-
-        val arbeitnowJobs = runCatching {
-            fetchArbeitnowJobs(keywords, maxPerFeed)
-        }.getOrDefault(emptyList())
-
-        val jobicyJobs = runCatching {
-            fetchJobicyJobs(keywords, maxPerFeed)
-        }.getOrDefault(emptyList())
-
-        val remoteOkJobs = runCatching {
-            fetchRemoteOkJobs(keywords, maxPerFeed)
-        }.getOrDefault(emptyList())
-
+        val matchTokens = buildRoleTokens(keywords)
         val expandedPreferred = LocationClusterHelper.expandLocations(preferredLocations, expandNearby)
 
-        (remotiveJobs + arbeitnowJobs + jobicyJobs + remoteOkJobs).filter { job ->
-            if (expandedPreferred.isEmpty() && includeRemote) {
-                true
-            } else {
-                LocationClusterHelper.matchesUserLocations(
-                    location = job.location,
-                    isRemote = job.isRemote,
-                    preferred = expandedPreferred,
-                    includeRemote = includeRemote
+        val allJobs = coroutineScope {
+            val greenhouseJobs = GREENHOUSE_SLUGS.map { slug ->
+                async {
+                    runCatching { fetchGreenhouseBoard(slug, matchTokens) }.getOrDefault(emptyList())
+                }
+            }
+            val leverJobs = LEVER_SLUGS.map { slug ->
+                async {
+                    runCatching { fetchLeverBoard(slug, matchTokens) }.getOrDefault(emptyList())
+                }
+            }
+            val ashbyJobs = ASHBY_SLUGS.map { slug ->
+                async {
+                    runCatching { fetchAshbyBoard(slug, matchTokens) }.getOrDefault(emptyList())
+                }
+            }
+            val ddgJobs = async {
+                runCatching {
+                    fetchDuckDuckGoIndiaJobs(keywords, expandedPreferred, includeRemote)
+                }.getOrDefault(emptyList())
+            }
+            val remotiveJobs = async {
+                runCatching { fetchRemotiveJobs(keywords.firstOrNull().orEmpty(), maxPerFeed) }
+                    .getOrDefault(emptyList())
+            }
+            val arbeitnowJobs = async {
+                runCatching { fetchArbeitnowJobs(keywords, maxPerFeed) }.getOrDefault(emptyList())
+            }
+            val jobicyJobs = async {
+                runCatching { fetchJobicyJobs(keywords, maxPerFeed) }.getOrDefault(emptyList())
+            }
+            val remoteOkJobs = async {
+                runCatching { fetchRemoteOkJobs(keywords, maxPerFeed) }.getOrDefault(emptyList())
+            }
+
+            buildList {
+                addAll(greenhouseJobs.awaitAll().flatten())
+                addAll(leverJobs.awaitAll().flatten())
+                addAll(ashbyJobs.awaitAll().flatten())
+                addAll(ddgJobs.await())
+                addAll(remotiveJobs.await())
+                addAll(arbeitnowJobs.await())
+                addAll(jobicyJobs.await())
+                addAll(remoteOkJobs.await())
+            }
+        }
+
+        allJobs
+            .filter { job ->
+                !isForeignRestrictedJob(job.location, job.description, expandedPreferred)
+            }
+            .filter { job ->
+                if (expandedPreferred.isEmpty() && includeRemote) {
+                    true
+                } else {
+                    LocationClusterHelper.matchesUserLocations(
+                        location = job.location,
+                        isRemote = job.isRemote,
+                        preferred = expandedPreferred,
+                        includeRemote = includeRemote
+                    )
+                }
+            }
+            .distinctBy { it.url.ifBlank { "${it.company}|${it.title}".lowercase(Locale.US) } }
+            .take(180)
+    }
+
+    /**
+     * Zero-API-key public web search via DuckDuckGo HTML for real LinkedIn `/in/` profiles
+     * at the target company.
+     */
+    suspend fun searchPublicWebPeople(
+        company: String,
+        roleHint: String = "",
+        limit: Int = 8
+    ): List<ReferralCandidate> = withContext(Dispatchers.IO) {
+        val cleanCompany = company.trim()
+        if (cleanCompany.isBlank()) return@withContext emptyList()
+
+        val roleClause = if (roleHint.isNotBlank()) {
+            """(recruiter OR "talent acquisition" OR "hiring manager" OR "engineering manager" OR engineer OR "${roleHint.trim()}")"""
+        } else {
+            """(recruiter OR "talent acquisition" OR "hiring manager" OR "engineering manager" OR engineer)"""
+        }
+        val query = """site:linkedin.com/in "$cleanCompany" $roleClause"""
+        val html = fetchDuckDuckGoHtml(query) ?: return@withContext emptyList()
+        val parsed = parseDuckDuckGoResults(html)
+
+        parsed.mapNotNull { result ->
+            if (!result.url.contains("linkedin.com/in", ignoreCase = true)) return@mapNotNull null
+
+            val cleanTitle = result.title
+                .replace(Regex("\\s*[|\\-–—]\\s*LinkedIn.*$", RegexOption.IGNORE_CASE), "")
+                .trim()
+            val parts = cleanTitle.split(Regex("\\s+[\\-–—|]\\s+"), limit = 2)
+            val name = parts.getOrNull(0)?.trim().orEmpty()
+            val headline = parts.getOrNull(1)?.trim().orEmpty()
+            if (name.length < 2) return@mapNotNull null
+
+            ReferralCandidate(
+                name = name,
+                title = headline,
+                company = cleanCompany,
+                linkedInUrl = result.url,
+                email = EMAIL_REGEX.find(result.snippet)?.value.orEmpty(),
+                source = "Web Search",
+                snippet = result.snippet
+            )
+        }
+            .distinctBy { it.linkedInUrl.lowercase(Locale.US) }
+            .take(limit.coerceIn(1, 15))
+    }
+
+    // ---- Public ATS JSON Boards ----
+
+    private fun fetchGreenhouseBoard(slug: String, matchTokens: Set<String>): List<DiscoveredJob> {
+        val body = executeGet(
+            url = "https://boards-api.greenhouse.io/v1/boards/$slug/jobs?content=true",
+            client = shortClient
+        ) ?: return emptyList()
+
+        val root = JSONObject(body)
+        val jobs = root.optJSONArray("jobs") ?: return emptyList()
+        val companyName = formatCompanySlug(slug)
+
+        return buildList {
+            for (i in 0 until jobs.length()) {
+                if (size >= 25) break
+                val obj = jobs.optJSONObject(i) ?: continue
+                val title = obj.optString("title").trim()
+                val jobUrl = obj.optString("absolute_url").trim()
+                if (title.isBlank() || jobUrl.isBlank()) continue
+
+                val location = obj.optJSONObject("location")?.optString("name")?.trim().orEmpty()
+                if (matchTokens.isNotEmpty() && !matchesTechRole(title.lowercase(Locale.US), matchTokens)) {
+                    continue
+                }
+                val description = stripHtml(obj.optString("content")).take(2200)
+                val lowerText = "$title $location $description".lowercase(Locale.US)
+                val isRemote = REMOTE_REGEX.containsMatchIn(location) ||
+                    ("worldwide" in lowerText && "remote" in lowerText)
+
+                add(
+                    DiscoveredJob(
+                        title = title,
+                        company = companyName,
+                        location = location.ifBlank { if (isRemote) "Remote" else "India" },
+                        source = "Greenhouse",
+                        url = jobUrl,
+                        description = description,
+                        isRemote = isRemote,
+                        isNcr = NCR_REGEX.containsMatchIn(lowerText),
+                        contactEmail = EMAIL_REGEX.find(description)?.value.orEmpty()
+                    )
                 )
             }
         }
     }
 
+    private fun fetchLeverBoard(slug: String, matchTokens: Set<String>): List<DiscoveredJob> {
+        val body = executeGet(
+            url = "https://api.lever.co/v0/postings/$slug?mode=json",
+            client = shortClient
+        ) ?: return emptyList()
+
+        val jobs = runCatching { JSONArray(body) }.getOrNull() ?: return emptyList()
+        val companyName = formatCompanySlug(slug)
+
+        return buildList {
+            for (i in 0 until jobs.length()) {
+                if (size >= 25) break
+                val obj = jobs.optJSONObject(i) ?: continue
+                val title = obj.optString("text").trim()
+                val jobUrl = obj.optString("hostedUrl").trim()
+                    .ifBlank { obj.optString("applyUrl").trim() }
+                if (title.isBlank() || jobUrl.isBlank()) continue
+
+                val categories = obj.optJSONObject("categories")
+                val location = categories?.optString("location")?.trim().orEmpty()
+                if (matchTokens.isNotEmpty() && !matchesTechRole(title.lowercase(Locale.US), matchTokens)) {
+                    continue
+                }
+                val workplaceType = obj.optString("workplaceType").trim().lowercase(Locale.US)
+                val description = stripHtml(
+                    obj.optString("descriptionPlain").ifBlank { obj.optString("description") }
+                ).take(2200)
+                val lowerText = "$title $location $description".lowercase(Locale.US)
+                val isRemote = workplaceType == "remote" || REMOTE_REGEX.containsMatchIn(location)
+
+                add(
+                    DiscoveredJob(
+                        title = title,
+                        company = companyName,
+                        location = location.ifBlank { if (isRemote) "Remote" else "India" },
+                        source = "Lever",
+                        url = jobUrl,
+                        description = description,
+                        isRemote = isRemote,
+                        isNcr = NCR_REGEX.containsMatchIn(lowerText),
+                        contactEmail = EMAIL_REGEX.find(description)?.value.orEmpty()
+                    )
+                )
+            }
+        }
+    }
+
+    private fun fetchAshbyBoard(slug: String, matchTokens: Set<String>): List<DiscoveredJob> {
+        val body = executeGet(
+            url = "https://api.ashbyhq.com/posting-api/job-board/$slug",
+            client = shortClient
+        ) ?: return emptyList()
+
+        val root = JSONObject(body)
+        val jobs = root.optJSONArray("jobs") ?: return emptyList()
+        val companyName = formatCompanySlug(slug)
+
+        return buildList {
+            for (i in 0 until jobs.length()) {
+                if (size >= 20) break
+                val obj = jobs.optJSONObject(i) ?: continue
+                val title = obj.optString("title").trim()
+                val jobUrl = obj.optString("jobUrl").trim()
+                    .ifBlank { obj.optString("applyUrl").trim() }
+                if (title.isBlank() || jobUrl.isBlank()) continue
+
+                val location = obj.optString("location").trim()
+                if (matchTokens.isNotEmpty() && !matchesTechRole(title.lowercase(Locale.US), matchTokens)) {
+                    continue
+                }
+                val isRemote = obj.optBoolean("isRemote", false) || REMOTE_REGEX.containsMatchIn(location)
+                val description = stripHtml(
+                    obj.optString("descriptionPlain").ifBlank { obj.optString("descriptionHtml") }
+                ).take(2200)
+                val lowerText = "$title $location $description".lowercase(Locale.US)
+
+                add(
+                    DiscoveredJob(
+                        title = title,
+                        company = companyName,
+                        location = location.ifBlank { if (isRemote) "Remote" else "" },
+                        source = "Ashby",
+                        url = jobUrl,
+                        description = description,
+                        isRemote = isRemote,
+                        isNcr = NCR_REGEX.containsMatchIn(lowerText),
+                        contactEmail = EMAIL_REGEX.find(description)?.value.orEmpty()
+                    )
+                )
+            }
+        }
+    }
+
+    // ---- Zero-Key DuckDuckGo HTML India Job Search ----
+
+    private fun fetchDuckDuckGoIndiaJobs(
+        targetRoles: List<String>,
+        expandedLocations: List<String>,
+        includeRemote: Boolean
+    ): List<DiscoveredJob> {
+        val coreRoles = targetRoles.take(4).ifEmpty {
+            listOf("AI ML Intern", "Android Developer", "Software Engineer Intern", "Backend Developer")
+        }
+        val roleClause = coreRoles.joinToString(" OR ") { "\"$it\"" }
+        val locTerms = buildList {
+            add("India")
+            addAll(expandedLocations.take(5))
+            if (includeRemote) add("remote")
+        }.distinct()
+        val locClause = locTerms.joinToString(" OR ")
+
+        val queries = listOf(
+            "site:linkedin.com/jobs ($roleClause) ($locClause)",
+            "site:internshala.com ($roleClause) ($locClause)",
+            "site:wellfound.com ($roleClause) ($locClause)",
+            "site:naukri.com ($roleClause) ($locClause)",
+            "site:unstop.com ($roleClause) ($locClause)"
+        )
+
+        return buildList {
+            for (query in queries) {
+                val html = fetchDuckDuckGoHtml(query) ?: continue
+                val results = parseDuckDuckGoResults(html)
+                for (item in results.take(8)) {
+                    val combined = "${item.title}\n${item.snippet}"
+                    val lower = combined.lowercase(Locale.US)
+                    val isRemote = REMOTE_REGEX.containsMatchIn(lower)
+                    val isNcr = NCR_REGEX.containsMatchIn(lower)
+                    val source = inferSourceFromUrl(item.url)
+                    add(
+                        DiscoveredJob(
+                            title = cleanWebJobTitle(item.title),
+                            company = inferCompanyFromWebResult(item.title, item.snippet),
+                            location = inferIndiaLocation(combined, isRemote, isNcr),
+                            source = source,
+                            url = item.url,
+                            description = item.snippet,
+                            isRemote = isRemote,
+                            isNcr = isNcr,
+                            contactEmail = EMAIL_REGEX.find(combined)?.value.orEmpty()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private data class DdgResult(
+        val title: String,
+        val url: String,
+        val snippet: String
+    )
+
+    private fun fetchDuckDuckGoHtml(query: String): String? {
+        val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+        val request = Request.Builder()
+            .url("https://html.duckduckgo.com/html/?q=$encoded")
+            .addHeader("Accept", "text/html,application/xhtml+xml")
+            .addHeader(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+            .get()
+            .build()
+
+        return runCatching {
+            shortClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) null else response.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun parseDuckDuckGoResults(html: String): List<DdgResult> {
+        val blocks = DDG_RESULT_LINK_REGEX.findAll(html).toList()
+        val snippets = DDG_SNIPPET_REGEX.findAll(html).map { stripHtml(it.groupValues[1]) }.toList()
+
+        return blocks.mapIndexedNotNull { idx, match ->
+            val rawHref = match.groupValues[1]
+            val url = unwrapDuckDuckGoUrl(rawHref)
+            val title = stripHtml(match.groupValues[2])
+            if (url.isBlank() || title.isBlank()) return@mapIndexedNotNull null
+            DdgResult(
+                title = title,
+                url = url,
+                snippet = snippets.getOrNull(idx).orEmpty()
+            )
+        }
+    }
+
+    private fun unwrapDuckDuckGoUrl(rawHref: String): String {
+        val normalized = if (rawHref.startsWith("//")) "https:$rawHref" else rawHref
+        val uddg = Regex("[?&]uddg=([^&]+)").find(normalized)?.groupValues?.get(1)
+        return if (uddg != null) {
+            runCatching { URLDecoder.decode(uddg, StandardCharsets.UTF_8.name()) }.getOrDefault(normalized)
+        } else {
+            normalized
+        }
+    }
+
+    // ---- Existing Free Public JSON Feeds ----
+
     suspend fun fetchRemotiveJobs(
         searchTerm: String = "",
-        limit: Int = 25
+        limit: Int = 30
     ): List<DiscoveredJob> = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode(searchTerm.trim(), StandardCharsets.UTF_8.name())
         val url = if (encoded.isNotBlank()) {
@@ -85,8 +429,6 @@ class FeedScanner(
                 if (title.isBlank() && jobUrl.isBlank()) continue
 
                 val lowerText = "$title $location $description".lowercase(Locale.US)
-                val email = EMAIL_REGEX.find(description)?.value.orEmpty()
-
                 add(
                     DiscoveredJob(
                         title = title,
@@ -97,7 +439,7 @@ class FeedScanner(
                         description = description,
                         isRemote = true,
                         isNcr = NCR_REGEX.containsMatchIn(lowerText),
-                        contactEmail = email
+                        contactEmail = EMAIL_REGEX.find(description)?.value.orEmpty()
                     )
                 )
             }
@@ -133,8 +475,6 @@ class FeedScanner(
                 }
 
                 val lowerText = "$title $location $description".lowercase(Locale.US)
-                val email = EMAIL_REGEX.find(description)?.value.orEmpty()
-
                 add(
                     DiscoveredJob(
                         title = title,
@@ -145,7 +485,7 @@ class FeedScanner(
                         description = description,
                         isRemote = isRemote,
                         isNcr = NCR_REGEX.containsMatchIn(lowerText),
-                        contactEmail = email
+                        contactEmail = EMAIL_REGEX.find(description)?.value.orEmpty()
                     )
                 )
             }
@@ -186,8 +526,6 @@ class FeedScanner(
                 }
 
                 val lowerText = "$title $location $description".lowercase(Locale.US)
-                val email = EMAIL_REGEX.find(description)?.value.orEmpty()
-
                 add(
                     DiscoveredJob(
                         title = title,
@@ -198,7 +536,7 @@ class FeedScanner(
                         description = description,
                         isRemote = true,
                         isNcr = NCR_REGEX.containsMatchIn(lowerText),
-                        contactEmail = email
+                        contactEmail = EMAIL_REGEX.find(description)?.value.orEmpty()
                     )
                 )
             }
@@ -214,7 +552,6 @@ class FeedScanner(
         val matchTokens = buildRoleTokens(roleKeywords)
 
         buildList {
-            // RemoteOK's first array element is metadata/legal text, skip objects without position/url.
             for (i in 0 until array.length()) {
                 if (size >= limit.coerceIn(1, 50)) break
                 val obj = array.optJSONObject(i) ?: continue
@@ -241,7 +578,6 @@ class FeedScanner(
                 val location = obj.optString("location").trim().ifBlank { "Remote" }
                 val description = stripHtml(obj.optString("description")).take(2500)
                 val lowerText = "$title $location $description".lowercase(Locale.US)
-                val email = EMAIL_REGEX.find(description)?.value.orEmpty()
 
                 add(
                     DiscoveredJob(
@@ -253,11 +589,42 @@ class FeedScanner(
                         description = description,
                         isRemote = true,
                         isNcr = NCR_REGEX.containsMatchIn(lowerText),
-                        contactEmail = email
+                        contactEmail = EMAIL_REGEX.find(description)?.value.orEmpty()
                     )
                 )
             }
         }
+    }
+
+    // ---- Smart Filtering & Helpers ----
+
+    /**
+     * Filters out strictly Germany/EU/Canada/US-only postings unless they are explicitly
+     * worldwide/India-eligible or match one of the user's preferred locations.
+     */
+    private fun isForeignRestrictedJob(
+        location: String,
+        description: String,
+        expandedPreferred: List<String>
+    ): Boolean {
+        val locLower = location.lowercase(Locale.US)
+        if (locLower.isBlank()) return false
+
+        // Keep if explicitly matches user's preferred cities or India/Worldwide/APAC
+        if ("india" in locLower || "worldwide" in locLower || "anywhere" in locLower || "global" in locLower || "apac" in locLower) {
+            return false
+        }
+        if (expandedPreferred.any { it.lowercase(Locale.US) in locLower }) {
+            return false
+        }
+
+        val hasForeignGeo = FOREIGN_ONLY_LOC_REGEX.containsMatchIn(locLower)
+        if (hasForeignGeo) return true
+
+        val descLower = description.lowercase(Locale.US)
+        return CITIZENSHIP_RESTRICT_REGEX.containsMatchIn(descLower) &&
+            "india" !in descLower &&
+            "worldwide" !in descLower
     }
 
     private fun buildRoleTokens(roleKeywords: List<String>): Set<String> {
@@ -275,16 +642,76 @@ class FeedScanner(
         }
     }
 
-    private fun executeGet(url: String): String? {
+    private fun inferSourceFromUrl(url: String): String {
+        val lower = url.lowercase(Locale.US)
+        return when {
+            "linkedin.com/jobs" in lower -> "LinkedIn Jobs"
+            "linkedin.com/posts" in lower -> "LinkedIn Post"
+            "internshala.com" in lower -> "Internshala"
+            "wellfound.com" in lower -> "Wellfound"
+            "naukri.com" in lower -> "Naukri"
+            "unstop.com" in lower -> "Unstop"
+            "greenhouse.io" in lower -> "Greenhouse"
+            "lever.co" in lower -> "Lever"
+            "ashbyhq.com" in lower -> "Ashby"
+            else -> "Web Search"
+        }
+    }
+
+    private fun cleanWebJobTitle(rawTitle: String): String {
+        return rawTitle
+            .replace(
+                Regex("\\s*[|\\-–—]\\s*(LinkedIn|Internshala|Wellfound|Naukri|Unstop|Greenhouse|Lever|Ashby).*$", RegexOption.IGNORE_CASE),
+                ""
+            )
+            .trim()
+            .ifBlank { rawTitle.trim() }
+    }
+
+    private fun inferCompanyFromWebResult(title: String, snippet: String): String {
+        val atMatch = Regex("\\bat\\s+([A-Z][A-Za-z0-9&.'-]{1,30}(?:\\s+[A-Z][A-Za-z0-9&.'-]{1,20})?)")
+            .find("$title $snippet")
+        if (atMatch != null) return atMatch.groupValues[1].trim()
+        val pipeParts = title.split(Regex("\\s+[\\-–—|]\\s+"))
+        return if (pipeParts.size >= 2) pipeParts[1].trim().take(40) else ""
+    }
+
+    private fun inferIndiaLocation(text: String, isRemote: Boolean, isNcr: Boolean): String {
+        val lower = text.lowercase(Locale.US)
+        return when {
+            isRemote && isNcr -> "Remote / Delhi NCR"
+            isRemote -> "Remote"
+            "bengaluru" in lower || "bangalore" in lower -> "Bangalore"
+            "gurgaon" in lower || "gurugram" in lower -> "Gurugram, NCR"
+            "noida" in lower -> "Noida, NCR"
+            "delhi" in lower || "ncr" in lower -> "Delhi NCR"
+            "hyderabad" in lower -> "Hyderabad"
+            "pune" in lower -> "Pune"
+            "mumbai" in lower -> "Mumbai"
+            "chennai" in lower -> "Chennai"
+            "india" in lower -> "India"
+            else -> ""
+        }
+    }
+
+    private fun formatCompanySlug(slug: String): String {
+        return slug.split('-', '_')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { part ->
+                part.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+            }
+    }
+
+    private fun executeGet(url: String, client: OkHttpClient = httpClient): String? {
         val request = Request.Builder()
             .url(url)
             .addHeader("Accept", "application/json")
-            .addHeader("User-Agent", "JobPilotAndroid/0.2")
+            .addHeader("User-Agent", "JobPilotAndroid/0.3")
             .get()
             .build()
 
         return runCatching {
-            httpClient.newCall(request).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) null else response.body?.string()
             }
         }.getOrNull()
@@ -307,13 +734,43 @@ class FeedScanner(
     }
 
     companion object {
+        private val GREENHOUSE_SLUGS = listOf(
+            "razorpay", "groww", "cred", "postman", "browserstack", "phonepe",
+            "stripe", "gitlab", "coinbase", "figma", "notion", "vercel",
+            "anthropic", "databricks", "cloudflare", "mongodb"
+        )
+        private val LEVER_SLUGS = listOf(
+            "meesho", "dunzo", "paytm", "zeta", "cred", "atlassian", "spotify"
+        )
+        private val ASHBY_SLUGS = listOf(
+            "linear", "perplexity", "openai", "ramp", "cohere", "langfuse", "supabase"
+        )
+
+        private val DDG_RESULT_LINK_REGEX = Regex(
+            "<a[^>]*class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val DDG_SNIPPET_REGEX = Regex(
+            "class=\"result__snippet\"[^>]*>(.*?)</a>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+
         private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
         private val REMOTE_REGEX = Regex("\\b(remote|work from home|wfh|anywhere)\\b", RegexOption.IGNORE_CASE)
         private val NCR_REGEX = Regex("\\b(delhi|new delhi|noida|greater noida|gurgaon|gurugram|faridabad|ghaziabad|ncr)\\b", RegexOption.IGNORE_CASE)
+        private val FOREIGN_ONLY_LOC_REGEX = Regex(
+            "\\b(germany|berlin|munich|hamburg|frankfurt|stuttgart|austria|vienna|switzerland|zurich|france|paris|netherlands|amsterdam|spain|madrid|barcelona|italy|poland|europe only|eu only|uk only|london|canada only|usa only|us only|united states only|united states|new york|san francisco|seattle|austin|boston|chicago|toronto|vancouver|latam only|emea only)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val CITIZENSHIP_RESTRICT_REGEX = Regex(
+            "\\b(us citizen|u\\.s\\. citizen|must be authorized to work in the u\\.s|no sponsorship|eu work permit required|german fluent|fluent in german)\\b",
+            RegexOption.IGNORE_CASE
+        )
         private val NOISE_ROLE_TOKENS = setOf("and", "the", "for", "with", "of", "in", "or")
         private val NON_TECH_EXCLUSIONS = listOf(
             "account executive", "sales manager", "customer support", "bookkeeper",
-            "nurse", "therapist", "recruiter", "hr manager", "legal counsel", "office manager"
+            "nurse", "therapist", "recruiter", "hr manager", "legal counsel", "office manager",
+            "talent acquisition", "marketing manager", "content writer"
         )
     }
 }
