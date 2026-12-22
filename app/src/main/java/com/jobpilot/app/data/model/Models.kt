@@ -86,48 +86,56 @@ enum class AiProviderType(val label: String) {
 enum class PortalType(
     val label: String,
     val loginUrl: String,
+    val logoutUrl: String,
     val cookieDomains: List<String>,
     val authCookieNames: List<String>
 ) {
     LINKEDIN(
         label = "LinkedIn",
         loginUrl = "https://www.linkedin.com/login",
+        logoutUrl = "https://www.linkedin.com/m/logout/",
         cookieDomains = listOf("https://www.linkedin.com", "https://linkedin.com"),
         authCookieNames = listOf("li_at")
     ),
     INTERNSHALA(
         label = "Internshala",
         loginUrl = "https://internshala.com/login/student",
+        logoutUrl = "https://internshala.com/logout",
         cookieDomains = listOf("https://internshala.com"),
         authCookieNames = listOf("PHPSESSID", "is_logged_in", "l")
     ),
     NAUKRI(
         label = "Naukri",
         loginUrl = "https://www.naukri.com/nlogin/login",
+        logoutUrl = "https://www.naukri.com/nlogin/logout",
         cookieDomains = listOf("https://www.naukri.com", "https://naukri.com"),
         authCookieNames = listOf("nauk_at", "MYNAUKRI")
     ),
     WELLFOUND(
         label = "Wellfound",
         loginUrl = "https://wellfound.com/login",
+        logoutUrl = "https://wellfound.com/logout",
         cookieDomains = listOf("https://wellfound.com"),
         authCookieNames = listOf("_wellfound_session", "remember_user_token")
     ),
     INSTAHYRE(
         label = "Instahyre",
         loginUrl = "https://www.instahyre.com/login/",
+        logoutUrl = "https://www.instahyre.com/logout/",
         cookieDomains = listOf("https://www.instahyre.com", "https://instahyre.com"),
         authCookieNames = listOf("sessionid", "csrftoken")
     ),
     UNSTOP(
         label = "Unstop",
         loginUrl = "https://unstop.com/auth/login",
+        logoutUrl = "https://unstop.com/logout",
         cookieDomains = listOf("https://unstop.com"),
         authCookieNames = listOf("auth_token", "unstop_session", "laravel_session")
     ),
     INDEED(
         label = "Indeed",
         loginUrl = "https://secure.indeed.com/auth",
+        logoutUrl = "https://secure.indeed.com/account/logout",
         cookieDomains = listOf("https://in.indeed.com", "https://www.indeed.com", "https://indeed.com"),
         authCookieNames = listOf("PPID", "CTK", "INDEED_CSRF_TOKEN", "SOCK")
     );

@@ -77,6 +77,79 @@ object PortalCookieHelper {
             .joinToString("; ")
     }
 
+    /**
+     * Pure JVM-testable helper generating cookie expiry headers for host, Secure,
+     * and wildcard root domain (`Domain=.naukri.com`) variants so stubborn portal
+     * cookies (e.g. Naukri, LinkedIn) actually clear.
+     */
+    fun buildExpiryCookieHeaders(name: String, domainHost: String): List<String> {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return emptyList()
+        val host = domainHost.removePrefix("https://").removePrefix("http://").substringBefore('/').trim().lowercase(Locale.US)
+        val parts = host.split('.').filter { it.isNotBlank() }
+        val rootDomain = if (parts.size >= 2) ".${parts.takeLast(2).joinToString(".")}" else ""
+        val exp = "Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+        return buildList {
+            add("$cleanName=; $exp; Path=/")
+            add("$cleanName=; $exp; Path=/; Secure")
+            add("$cleanName=; $exp; Path=/; Secure; HttpOnly")
+            if (rootDomain.isNotBlank()) {
+                add("$cleanName=; $exp; Path=/; Domain=$rootDomain")
+                add("$cleanName=; $exp; Path=/; Domain=$rootDomain; Secure")
+                add("$cleanName=; $exp; Path=/; Domain=$rootDomain; Secure; HttpOnly")
+            }
+        }
+    }
+
+    /**
+     * Parses a user-pasted cookie header (`name=value; ...`) OR bare token value
+     * (mapped to the portal's primary auth cookie name).
+     */
+    fun parseInjectedCookies(rawInput: String, primaryAuthCookieName: String): List<Pair<String, String>> {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (!trimmed.contains('=')) {
+            return if (primaryAuthCookieName.isNotBlank() && trimmed.length >= 4) {
+                listOf(primaryAuthCookieName to trimmed)
+            } else {
+                emptyList()
+            }
+        }
+        return trimmed.split(';')
+            .mapNotNull { entry ->
+                val idx = entry.indexOf('=')
+                if (idx <= 0) return@mapNotNull null
+                val name = entry.substring(0, idx).trim()
+                val value = entry.substring(idx + 1).trim()
+                if (name.isBlank() || value.isBlank()) null else name to value
+            }
+    }
+
+    fun clearPortalStorageJs(): String =
+        "(function(){try{localStorage.clear();sessionStorage.clear();}catch(e){}try{if(window.indexedDB&&indexedDB.databases){indexedDB.databases().then(function(dbs){dbs.forEach(function(db){if(db.name)indexedDB.deleteDatabase(db.name);});});}}catch(e){}return 'ok';})();"
+
+    fun injectSessionCookie(portal: PortalType, rawCookieInput: String): Boolean {
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
+        val primaryName = portal.authCookieNames.firstOrNull().orEmpty()
+        val pairs = parseInjectedCookies(rawCookieInput, primaryName)
+        if (pairs.isEmpty()) return false
+        cm.setAcceptCookie(true)
+        portal.cookieDomains.forEach { domain ->
+            val url = if (domain.startsWith("http://") || domain.startsWith("https://")) domain else "https://$domain"
+            val host = url.removePrefix("https://").removePrefix("http://").substringBefore('/')
+            val parts = host.split('.').filter { it.isNotBlank() }
+            val rootDomain = if (parts.size >= 2) ".${parts.takeLast(2).joinToString(".")}" else ""
+            pairs.forEach { (name, value) ->
+                cm.setCookie(url, "$name=$value; Path=/; Secure")
+                if (rootDomain.isNotBlank()) {
+                    cm.setCookie(url, "$name=$value; Path=/; Domain=$rootDomain; Secure")
+                }
+            }
+        }
+        runCatching { cm.flush() }
+        return checkPortalSession(portal, false) == PortalSessionStatus.SIGNED_IN
+    }
+
     fun clearPortalCookies(portal: PortalType) {
         val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
         portal.cookieDomains.forEach { domain ->
@@ -86,10 +159,14 @@ object PortalCookieHelper {
                 "https://$domain"
             }
             val raw = runCatching { cm.getCookie(url) }.getOrNull().orEmpty()
-            raw.split(';').forEach { entry ->
-                val name = entry.substringBefore('=').trim()
-                if (name.isNotEmpty()) {
-                    cm.setCookie(url, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+            val names = raw.split(';')
+                .map { it.substringBefore('=').trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+            names.addAll(portal.authCookieNames)
+            names.forEach { name ->
+                buildExpiryCookieHeaders(name, url).forEach { header ->
+                    cm.setCookie(url, header)
                 }
             }
         }

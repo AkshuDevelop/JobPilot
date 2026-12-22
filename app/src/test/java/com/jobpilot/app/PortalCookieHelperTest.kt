@@ -64,4 +64,22 @@ class PortalCookieHelperTest {
             PortalCookieHelper.resolveSessionStatus(hasAuthCookie = false, previouslyConnected = false)
         )
     }
+
+    @Test
+    fun buildExpiryCookieHeaders_includesWildcardDomainAndSecureFlags() {
+        val headers = PortalCookieHelper.buildExpiryCookieHeaders("nauk_at", "https://www.naukri.com")
+        assertTrue(headers.any { it.contains("Domain=.naukri.com") && it.contains("Max-Age=0") })
+        assertTrue(headers.any { it.contains("Domain=.naukri.com") && it.contains("Secure") && it.contains("HttpOnly") })
+        assertTrue(headers.any { it.contains("Path=/; Secure") })
+    }
+
+    @Test
+    fun parseInjectedCookies_supportsFullHeaderAndBareToken() {
+        val fromHeader = PortalCookieHelper.parseInjectedCookies("foo=1; li_at=AQED_token_123; lang=en", "li_at")
+        assertEquals(3, fromHeader.size)
+        assertTrue(fromHeader.contains("li_at" to "AQED_token_123"))
+
+        val fromBare = PortalCookieHelper.parseInjectedCookies("AQED_token_only_999", "li_at")
+        assertEquals(listOf("li_at" to "AQED_token_only_999"), fromBare)
+    }
 }

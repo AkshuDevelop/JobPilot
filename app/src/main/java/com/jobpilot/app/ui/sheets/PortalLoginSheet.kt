@@ -2,6 +2,7 @@ package com.jobpilot.app.ui.sheets
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -9,8 +10,10 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,13 +33,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -49,9 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.activity.compose.BackHandler
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.jobpilot.app.data.model.PortalType
 import com.jobpilot.app.data.security.PortalCookieHelper
 import com.jobpilot.app.data.security.PortalSessionStatus
@@ -60,10 +66,18 @@ import com.jobpilot.app.ui.components.SecondaryPillButton
 import com.jobpilot.app.ui.components.StatusPill
 import com.jobpilot.app.ui.theme.JobPilotTheme
 
+private const val LOGIN_WEBVIEW_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
 /**
- * Full-screen authenticated portal login WebView.
- * Uses [PortalCookieHelper] (no double `https://` prefix bug) and auto-closes
- * smoothly once a real auth cookie is detected after login.
+ * Full-screen in-window authenticated portal login WebView overlay.
+ *
+ * - Uses a direct Compose Box overlay (never a transparent Dialog + RoundedCornerShape clip)
+ *   to avoid blank white compositor surfaces on ColorOS / Realme / Chromium 159.
+ * - Supports in-app SSO popups (`onCreateWindow` / `onCloseWindow`).
+ * - Detects Google `disallowed_useragent` blocks and offers email/password guidance + Cookie Paste.
+ * - Full per-portal logout: clears localStorage/sessionStorage/IndexedDB, expires wildcard domain
+ *   + Secure cookies, deletes WebStorage origins, visits `portal.logoutUrl`, then reloads login.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -79,24 +93,61 @@ fun PortalLoginSheet(
     val isCustomBrowseMode = !initialUrl.isNullOrBlank() && initialUrl != portal.loginUrl
     var progress by remember { mutableIntStateOf(0) }
     var currentUrl by remember { mutableStateOf(targetUrl) }
-    var sessionStatus by remember {
+    var sessionStatus by remember(portal, isCurrentlyConnected) {
         mutableStateOf(PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected))
     }
-    var didAutoClose by remember { mutableStateOf(false) }
+    var didAutoClose by remember(portal) { mutableStateOf(false) }
+    var isLoggingOut by remember(portal) { mutableStateOf(false) }
     var loadError by remember(portal) { mutableStateOf<String?>(null) }
+    var showGoogleWarning by remember(portal) { mutableStateOf(false) }
+    var showPasteCookieDialog by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var popupWebView by remember { mutableStateOf<WebView?>(null) }
+
+    fun finishAndCheck() {
+        runCatching { CookieManager.getInstance().flush() }
+        val nowSignedIn = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected) == PortalSessionStatus.SIGNED_IN
+        onDismiss(nowSignedIn)
+    }
+
+    fun performFullLogout() {
+        isLoggingOut = true
+        showGoogleWarning = false
+        loadError = null
+        popupWebView?.destroy()
+        popupWebView = null
+
+        val wv = webViewRef
+        runCatching {
+            wv?.evaluateJavascript(PortalCookieHelper.clearPortalStorageJs(), null)
+        }
+        PortalCookieHelper.clearPortalCookies(portal)
+        val ws = runCatching { WebStorage.getInstance() }.getOrNull()
+        portal.cookieDomains.forEach { domain ->
+            runCatching { ws?.deleteOrigin(domain) }
+        }
+        sessionStatus = PortalSessionStatus.NOT_SIGNED_IN
+        onConnectionChanged(false)
+        wv?.loadUrl(portal.logoutUrl)
+    }
 
     DisposableEffect(portal) {
         onDispose {
             runCatching { CookieManager.getInstance().flush() }
+            runCatching { popupWebView?.destroy() }
             runCatching { webViewRef?.destroy() }
         }
     }
 
     BackHandler {
-        runCatching { CookieManager.getInstance().flush() }
-        val nowSignedIn = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected) == PortalSessionStatus.SIGNED_IN
-        onDismiss(nowSignedIn)
+        if (popupWebView != null) {
+            runCatching { popupWebView?.destroy() }
+            popupWebView = null
+        } else if (webViewRef?.canGoBack() == true) {
+            webViewRef?.goBack()
+        } else {
+            finishAndCheck()
+        }
     }
 
     Box(
@@ -111,7 +162,7 @@ fun PortalLoginSheet(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -124,11 +175,7 @@ fun PortalLoginSheet(
                         .clip(CircleShape)
                         .background(colors.tile)
                         .border(0.75.dp, colors.borderHairline, CircleShape)
-                        .clickable {
-                            runCatching { CookieManager.getInstance().flush() }
-                            val nowSignedIn = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected) == PortalSessionStatus.SIGNED_IN
-                            onDismiss(nowSignedIn)
-                        },
+                        .clickable { finishAndCheck() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -152,7 +199,21 @@ fun PortalLoginSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                val isSignedIn = sessionStatus == PortalSessionStatus.SIGNED_IN
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(colors.tile)
+                        .clickable { showPasteCookieDialog = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Key,
+                        contentDescription = "Paste cookie",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
                 StatusPill(
                     text = sessionStatus.label,
                     containerColor = when (sessionStatus) {
@@ -168,7 +229,7 @@ fun PortalLoginSheet(
                     dotColor = when (sessionStatus) {
                         PortalSessionStatus.SIGNED_IN -> colors.emerald
                         PortalSessionStatus.SESSION_EXPIRED -> colors.amber
-                        PortalSessionStatus.NOT_SIGNED_IN -> if (isSignedIn) colors.emerald else colors.textMuted
+                        PortalSessionStatus.NOT_SIGNED_IN -> colors.textMuted
                     }
                 )
             }
@@ -182,7 +243,29 @@ fun PortalLoginSheet(
                 )
             }
 
-            // Avoid clipping hardware-accelerated WebView with RoundedCornerShape (causes blank white surface on ColorOS / Chromium)
+            if (showGoogleWarning) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.amberTint)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Google blocks OAuth inside embedded browsers. Use Email & Password directly on ${portal.label} (or tap the key icon to paste a cookie).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.amber,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { showPasteCookieDialog = true }) {
+                        Text("Paste", color = colors.amber)
+                    }
+                }
+            }
+
+            // No RoundedCornerShape clip on hardware-accelerated WebView (prevents blank surface on ColorOS/Chromium)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -200,20 +283,20 @@ fun PortalLoginSheet(
                             )
                             setLayerType(View.LAYER_TYPE_HARDWARE, null)
                             setBackgroundColor(android.graphics.Color.WHITE)
+
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, true)
 
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
-                            settings.databaseEnabled = true
                             settings.loadWithOverviewMode = true
                             settings.useWideViewPort = true
                             settings.javaScriptCanOpenWindowsAutomatically = true
-                            settings.setSupportMultipleWindows(false)
+                            settings.setSupportMultipleWindows(true)
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                            settings.userAgentString = LOGIN_WEBVIEW_UA
 
                             setOnTouchListener { v, _ ->
                                 v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -224,19 +307,107 @@ fun PortalLoginSheet(
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     progress = newProgress
                                 }
+
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message?
+                                ): Boolean {
+                                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                    val child = WebView(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                        setBackgroundColor(android.graphics.Color.WHITE)
+                                        val childCm = CookieManager.getInstance()
+                                        childCm.setAcceptCookie(true)
+                                        childCm.setAcceptThirdPartyCookies(this, true)
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.loadWithOverviewMode = true
+                                        settings.useWideViewPort = true
+                                        settings.userAgentString = LOGIN_WEBVIEW_UA
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                childView: WebView?,
+                                                request: WebResourceRequest?
+                                            ): Boolean {
+                                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                                return scheme != "https" && scheme != "http"
+                                            }
+
+                                            override fun onPageStarted(
+                                                childView: WebView?,
+                                                url: String?,
+                                                favicon: Bitmap?
+                                            ) {
+                                                if (url?.contains("accounts.google.com", ignoreCase = true) == true) {
+                                                    showGoogleWarning = true
+                                                }
+                                            }
+
+                                            override fun onPageFinished(childView: WebView?, url: String?) {
+                                                runCatching { CookieManager.getInstance().flush() }
+                                                val status = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected)
+                                                sessionStatus = status
+                                                if (status == PortalSessionStatus.SIGNED_IN) {
+                                                    onConnectionChanged(true)
+                                                    popupWebView = null
+                                                    runCatching { childView?.destroy() }
+                                                    if (!isCustomBrowseMode && !didAutoClose) {
+                                                        didAutoClose = true
+                                                        onDismiss(true)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        webChromeClient = object : WebChromeClient() {
+                                            override fun onCloseWindow(window: WebView?) {
+                                                popupWebView = null
+                                                runCatching { window?.destroy() }
+                                            }
+                                        }
+                                    }
+                                    popupWebView = child
+                                    transport.webView = child
+                                    resultMsg.sendToTarget()
+                                    return true
+                                }
+
+                                override fun onCloseWindow(window: WebView?) {
+                                    if (window == popupWebView) {
+                                        popupWebView = null
+                                        runCatching { window?.destroy() }
+                                    }
+                                }
                             }
+
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean {
+                                    val urlStr = request?.url?.toString().orEmpty()
+                                    if (urlStr.contains("accounts.google.com", ignoreCase = true)) {
+                                        showGoogleWarning = true
+                                    }
                                     val scheme = request?.url?.scheme?.lowercase().orEmpty()
                                     return scheme != "https" && scheme != "http"
                                 }
 
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                     loadError = null
-                                    if (!url.isNullOrBlank()) currentUrl = url
+                                    if (!url.isNullOrBlank()) {
+                                        currentUrl = url
+                                        if (url.contains("accounts.google.com", ignoreCase = true) ||
+                                            url.contains("disallowed_useragent", ignoreCase = true)
+                                        ) {
+                                            showGoogleWarning = true
+                                        }
+                                    }
                                 }
 
                                 override fun onReceivedError(
@@ -253,11 +424,23 @@ fun PortalLoginSheet(
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (!url.isNullOrBlank()) currentUrl = url
                                     runCatching { CookieManager.getInstance().flush() }
+
+                                    if (isLoggingOut) {
+                                        isLoggingOut = false
+                                        PortalCookieHelper.clearPortalCookies(portal)
+                                        runCatching {
+                                            view?.evaluateJavascript(PortalCookieHelper.clearPortalStorageJs(), null)
+                                        }
+                                        sessionStatus = PortalSessionStatus.NOT_SIGNED_IN
+                                        onConnectionChanged(false)
+                                        view?.loadUrl(portal.loginUrl)
+                                        return
+                                    }
+
                                     val newStatus = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected)
                                     sessionStatus = newStatus
                                     if (newStatus == PortalSessionStatus.SIGNED_IN) {
                                         onConnectionChanged(true)
-                                        // Smoothly auto-close after login completes (never close while browsing referrals)
                                         if (!isCustomBrowseMode && !didAutoClose) {
                                             didAutoClose = true
                                             onDismiss(true)
@@ -269,6 +452,40 @@ fun PortalLoginSheet(
                         }
                     }
                 )
+
+                // Child SSO popup WebView overlay (e.g. Google/Apple/LinkedIn OAuth popup windows)
+                popupWebView?.let { activePopup ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.canvas)
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { activePopup }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(colors.cta)
+                                .clickable {
+                                    runCatching { activePopup.destroy() }
+                                    popupWebView = null
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close popup",
+                                tint = colors.ctaText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             loadError?.let { msg ->
@@ -310,12 +527,7 @@ fun PortalLoginSheet(
                 SecondaryPillButton(
                     text = "Sign out / Clear",
                     leadingIcon = Icons.Outlined.Logout,
-                    onClick = {
-                        PortalCookieHelper.clearPortalCookies(portal)
-                        sessionStatus = PortalSessionStatus.NOT_SIGNED_IN
-                        onConnectionChanged(false)
-                        webViewRef?.loadUrl(portal.loginUrl)
-                    },
+                    onClick = { performFullLogout() },
                     modifier = Modifier.weight(1f)
                 )
                 PrimaryPillButton(
@@ -332,7 +544,67 @@ fun PortalLoginSheet(
                     modifier = Modifier.weight(1f)
                 )
             }
-            Spacer(Modifier.height(2.dp))
         }
+    }
+
+    if (showPasteCookieDialog) {
+        var cookieText by remember { mutableStateOf("") }
+        var pasteError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showPasteCookieDialog = false },
+            containerColor = colors.canvas,
+            title = {
+                Text(
+                    text = "Paste ${portal.label} Session Cookie",
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Useful when a site only allows Google SSO. Paste the full Cookie header or the ${portal.authCookieNames.firstOrNull().orEmpty()} value from your browser.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = cookieText,
+                        onValueChange = {
+                            cookieText = it
+                            pasteError = null
+                        },
+                        placeholder = { Text("${portal.authCookieNames.firstOrNull().orEmpty()}=...") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    pasteError?.let {
+                        Spacer(Modifier.height(2.dp))
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = colors.amber)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val ok = PortalCookieHelper.injectSessionCookie(portal, cookieText)
+                        if (ok) {
+                            sessionStatus = PortalSessionStatus.SIGNED_IN
+                            onConnectionChanged(true)
+                            showPasteCookieDialog = false
+                            if (!isCustomBrowseMode) onDismiss(true)
+                        } else {
+                            pasteError = "Could not verify a valid ${portal.label} auth cookie."
+                        }
+                    }
+                ) {
+                    Text("Save & Verify", color = colors.cta)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteCookieDialog = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
     }
 }

@@ -2,6 +2,12 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.12.0] - 2026-12-22
+
+### Fixed
+- **Google SSO Popup & `disallowed_useragent` Handling:** Enabled `setSupportMultipleWindows(true)` with `onCreateWindow`/`onCloseWindow` child popup `WebView` overlay in `PortalLoginSheet`, added inline guidance when Google blocks embedded WebView OAuth, and added an optional **Paste Cookie** dialog.
+- **Full Per-Portal Logout (Fixed Naukri):** Added `logoutUrl` to all 7 `PortalType`s, wildcard subdomain + `Secure` + `HttpOnly` cookie expiry headers in `PortalCookieHelper`, `localStorage`/`sessionStorage`/`IndexedDB` clearing, `WebStorage.deleteOrigin(...)`, and logout-URL navigation before returning to the fresh login page.
+
 ## [0.11.1] - 2026-12-22
 
 ### Fixed
