@@ -54,7 +54,12 @@ class GeminiClient(
     fun setModel(model: String) {
         val cleaned = model.trim()
         if (cleaned.isNotBlank()) {
-            activeModel = cleaned
+            // Silently migrate legacy deprecated model id so old saved prefs never 404
+            activeModel = if (cleaned.equals(LEGACY_DEPRECATED_MODEL, ignoreCase = true)) {
+                DEFAULT_MODEL
+            } else {
+                cleaned
+            }
         }
     }
 
@@ -447,14 +452,20 @@ class GeminiClient(
         jsonMode: Boolean,
         temperature: Double
     ): Result<Pair<String, String>> {
-        val primary = activeModel.ifBlank { DEFAULT_MODEL }
+        val rawPrimary = activeModel.ifBlank { DEFAULT_MODEL }
+        val primary = if (rawPrimary.equals(LEGACY_DEPRECATED_MODEL, ignoreCase = true)) {
+            DEFAULT_MODEL
+        } else {
+            rawPrimary
+        }
         val candidateModels = buildList {
             add(primary)
             FALLBACK_CHAIN.forEach { if (it != primary) add(it) }
-        }.take(4)
+        }
 
         val triedModels = mutableListOf<String>()
         var lastError: Throwable? = null
+        var authFailed = false
 
         for (model in candidateModels) {
             triedModels += model
@@ -473,10 +484,9 @@ class GeminiClient(
                 }
 
                 lastError = result.exceptionOrNull()
-                val isAuthError = httpCode == 401 || httpCode == 403
-                if (isAuthError) {
-                    // API key rejected; no point retrying or falling back
-                    return Result.failure(lastError ?: IOException("Gemini API key rejected."))
+                if (httpCode == 401 || httpCode == 403) {
+                    authFailed = true
+                    break
                 }
 
                 val isRetryable = httpCode in RETRYABLE_HTTP_CODES || isTimeout
@@ -487,7 +497,10 @@ class GeminiClient(
                 break
             }
 
-            // Only fall back to next model if failure was 503/404/429/5xx/timeout
+            if (authFailed) {
+                return Result.failure(lastError ?: IOException("Gemini API key rejected."))
+            }
+
             val errMsg = lastError?.message.orEmpty()
             val shouldFallback = errMsg.contains("503") ||
                 errMsg.contains("404") ||
@@ -497,6 +510,35 @@ class GeminiClient(
                 errMsg.contains("504") ||
                 errMsg.contains("timed out", ignoreCase = true)
             if (!shouldFallback) break
+        }
+
+        // Smart dynamic fallback: query live available models ONCE and try the first live flash-lite/flash not yet tried
+        val lastErrMsg = lastError?.message.orEmpty()
+        val worthDynamicLookup = lastErrMsg.contains("404") ||
+            lastErrMsg.contains("503") ||
+            lastErrMsg.contains("429")
+        if (worthDynamicLookup) {
+            val liveModels = fetchAvailableModels().getOrNull().orEmpty()
+            val untriedLive = liveModels.firstOrNull { info ->
+                info.id !in triedModels &&
+                    !info.id.equals(LEGACY_DEPRECATED_MODEL, ignoreCase = true) &&
+                    (info.id.contains("flash-lite", ignoreCase = true) || info.id.contains("flash", ignoreCase = true))
+            }
+            if (untriedLive != null) {
+                triedModels += untriedLive.id
+                val (dynamicResult, _, _) = executeSingleCall(
+                    apiKey = apiKey,
+                    model = untriedLive.id,
+                    systemInstruction = systemInstruction,
+                    userPrompt = userPrompt,
+                    jsonMode = jsonMode,
+                    temperature = temperature
+                )
+                if (dynamicResult.isSuccess) {
+                    return Result.success(dynamicResult.getOrThrow() to untriedLive.id)
+                }
+                lastError = dynamicResult.exceptionOrNull()
+            }
         }
 
         val finalMsg = buildString {
@@ -652,6 +694,7 @@ class GeminiClient(
 
     companion object {
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        private const val LEGACY_DEPRECATED_MODEL = "gemini-2.5-flash"
         val SUPPORTED_MODELS: List<String> = listOf(
             "gemini-3.5-flash-lite",
             "gemini-3.5-flash",
@@ -662,7 +705,7 @@ class GeminiClient(
             "gemini-3.5-flash-lite",
             "gemini-2.5-flash-lite",
             "gemini-2.0-flash",
-            "gemini-2.5-flash"
+            "gemini-3.5-flash"
         )
         private val RETRYABLE_HTTP_CODES = setOf(429, 500, 502, 503, 504)
         private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"

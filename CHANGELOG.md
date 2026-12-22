@@ -2,6 +2,17 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.5.0] - 2026-12-22
+
+### Fixed
+- **Eliminated Legacy `gemini-2.5-flash` HTTP 404**: Auto-migrates stored `gemini-2.5-flash` (or blank) model preference to **`gemini-3.5-flash-lite`** in `AppPreferences` and `GeminiClient`, removes `gemini-2.5-flash` from `SUPPORTED_MODELS` and static fallbacks, and adds dynamic live-model fallback via `fetchAvailableModels()` when static candidates return `404`/`503`/`429`.
+- **Accidental Swipe-to-Delete Sensitivity (`CommonCards.kt`)**: Raised `SwipeToDismissBox` positional threshold to **62%** of card width and hides the red gradient background until drag leaves `Settled`, preventing accidental deletes and red flashes while vertically scrolling.
+- **Stricter US-Only / Foreign-Restricted Filtering (`FeedScanner` & `LocationClusterHelper`)**: Filters out US-only, Canada-only, UK/EU/Germany-only, EMEA/LATAM-only, and foreign-city remote postings across location, title, and description unless they explicitly include India, worldwide/anywhere/global/APAC/Asia, or a user preferred location.
+
+### Added
+- **Undo / Restore Deleted Jobs & Applications**: Added `Undo` snackbar action (`SnackbarDuration.Long`) plus a compact **`Restore Last`** pill chip on both **Home** and **Applications** backed by `restoreJob` / `restoreApplication`.
+- **Auto-Find Recipient / Best Referral Contact in Smart Apply**: Opening **Send Email** with a blank `emailTo` automatically searches contacts (checking existing referrals + `ReferralFinder`), auto-fills the email when found, and shows a compact **Best Referral Contact** card with 1-tap `Use Email` or `LinkedIn` action.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

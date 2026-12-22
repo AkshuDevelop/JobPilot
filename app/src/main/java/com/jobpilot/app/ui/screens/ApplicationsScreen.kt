@@ -57,12 +57,14 @@ import java.util.Locale
 fun ApplicationsScreen(
     allItems: List<JobWithApplication>,
     stats: DashboardStats,
+    canRestoreDeleted: Boolean,
     sendingApplicationId: Long?,
     onPreviewPdf: (JobWithApplication) -> Unit,
     onSendEmail: (JobWithApplication) -> Unit,
     onOpenSmartApply: (JobWithApplication) -> Unit,
     onMoveStage: (JobWithApplication, JobStage) -> Unit,
     onDeleteApplication: (JobWithApplication) -> Unit,
+    onRestoreLastDeleted: () -> Unit,
     onGoHome: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -103,15 +105,29 @@ fun ApplicationsScreen(
     ) {
         item(key = "header") {
             Column(modifier = Modifier.statusBarsPadding()) {
-                Text(
-                    text = "Applications",
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.7).sp
-                    ),
-                    color = colors.textPrimary,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Applications",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.7).sp
+                        ),
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                    if (canRestoreDeleted) {
+                        StatusPill(
+                            text = "Restore Last",
+                            containerColor = colors.emeraldTint,
+                            contentColor = colors.emerald,
+                            modifier = Modifier.clickable(onClick = onRestoreLastDeleted)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 ArchitecturalCard(
                     modifier = Modifier.fillMaxWidth(),

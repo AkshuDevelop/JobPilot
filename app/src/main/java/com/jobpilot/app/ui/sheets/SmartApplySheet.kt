@@ -1,5 +1,7 @@
 package com.jobpilot.app.ui.sheets
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,15 +46,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.jobpilot.app.automation.EmailDraftBuilder
+import com.jobpilot.app.automation.ReferralSearchResult
 import com.jobpilot.app.automation.SmartApplyController
 import com.jobpilot.app.automation.SmartApplyWebView
 import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.JobEntity
+import com.jobpilot.app.data.model.ReferralCandidate
 import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.ui.components.ArchitecturalCard
 import com.jobpilot.app.ui.components.PrimaryPillButton
@@ -78,11 +83,13 @@ fun SmartApplySheet(
     onDismiss: () -> Unit,
     onEnsureTailored: suspend (JobEntity) -> Result<ApplicationEntity>,
     onBuildAutofill: suspend (List<String>) -> Result<Map<String, String>>,
+    onFindContacts: suspend (JobEntity) -> ReferralSearchResult,
     onSendViaGmailApi: (ApplicationEntity) -> Unit,
     onOpenInGmailApp: (to: String, subject: String, body: String, pdfFile: File?) -> Unit,
     onStatusMessage: (String) -> Unit
 ) {
     val colors = JobPilotTheme.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val controller = remember { SmartApplyController() }
 
@@ -105,6 +112,10 @@ fun SmartApplySheet(
     var isAutoTailoring by remember(job.id) { mutableStateOf(false) }
     var tailorError by remember(job.id) { mutableStateOf<String?>(null) }
 
+    var bestContact by remember(job.id) { mutableStateOf<ReferralCandidate?>(null) }
+    var isFindingContact by remember(job.id) { mutableStateOf(false) }
+    var searchedContactsOnce by remember(job.id) { mutableStateOf(false) }
+
     var emailTo by remember(job.id) {
         mutableStateOf(existingApplication?.emailTo?.ifBlank { job.contactEmail } ?: job.contactEmail)
     }
@@ -113,6 +124,23 @@ fun SmartApplySheet(
     }
     var emailBody by remember(job.id) {
         mutableStateOf(existingApplication?.emailBody?.ifBlank { fallbackDraft.second } ?: fallbackDraft.second)
+    }
+
+    LaunchedEffect(selectedMode, job.id) {
+        if (selectedMode == 1 && emailTo.isBlank() && !searchedContactsOnce) {
+            searchedContactsOnce = true
+            isFindingContact = true
+            val result = runCatching { onFindContacts(job) }.getOrNull()
+            val top = result?.candidates?.firstOrNull()
+            bestContact = top
+            if (emailTo.isBlank()) {
+                val foundEmail = result?.candidates?.firstOrNull { it.email.contains("@") }?.email.orEmpty()
+                if (foundEmail.isNotBlank()) {
+                    emailTo = foundEmail
+                }
+            }
+            isFindingContact = false
+        }
     }
 
     LaunchedEffect(job.id) {
@@ -359,6 +387,85 @@ fun SmartApplySheet(
                         containerColor = colors.tile,
                         contentColor = colors.textPrimary
                     )
+
+                    if (isFindingContact) {
+                        ArchitecturalCard(contentPadding = 10.dp, modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = colors.cta
+                                )
+                                Text(
+                                    text = "Looking up best hiring contact at ${job.company.ifBlank { "company" }}...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    } else if (bestContact != null) {
+                        val contact = bestContact!!
+                        ArchitecturalCard(
+                            containerColor = colors.emeraldTint,
+                            borderColor = colors.emerald.copy(alpha = 0.25f),
+                            contentPadding = 12.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "BEST REFERRAL CONTACT",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.emerald
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = buildString {
+                                    append(contact.name.ifBlank { "Hiring Contact" })
+                                    if (contact.title.isNotBlank()) {
+                                        append(" · ")
+                                        append(contact.title)
+                                    }
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (contact.email.isNotBlank()) {
+                                    "Found via ${contact.source} · ${contact.email}"
+                                } else {
+                                    "Message directly on LinkedIn or paste their email below"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (contact.email.isNotBlank()) {
+                                    SecondaryPillButton(
+                                        text = "Use Email",
+                                        onClick = { emailTo = contact.email }
+                                    )
+                                }
+                                if (contact.linkedInUrl.isNotBlank()) {
+                                    SecondaryPillButton(
+                                        text = "LinkedIn",
+                                        leadingIcon = Icons.Outlined.OpenInNew,
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(contact.linkedInUrl))
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     OutlinedTextField(
                         value = emailTo,

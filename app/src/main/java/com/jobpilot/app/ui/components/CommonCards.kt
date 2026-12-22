@@ -368,7 +368,6 @@ fun SwipeToDeleteCard(
     cornerRadius: Dp = 24.dp,
     content: @Composable () -> Unit
 ) {
-    val colors = JobPilotTheme.colors
     val shape = RoundedCornerShape(cornerRadius)
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -378,7 +377,9 @@ fun SwipeToDeleteCard(
             } else {
                 false
             }
-        }
+        },
+        // Require an intentional 62% horizontal drag so vertical scrolling never triggers delete.
+        positionalThreshold = { totalDistance -> totalDistance * 0.62f }
     )
 
     SwipeToDismissBox(
@@ -387,9 +388,10 @@ fun SwipeToDeleteCard(
         enableDismissFromStartToEnd = true,
         enableDismissFromEndToStart = true,
         backgroundContent = {
+            val isRevealed = dismissState.targetValue != SwipeToDismissBoxValue.Settled
             val direction = dismissState.dismissDirection
-            val isStart = direction == SwipeToDismissBoxValue.StartToEnd
-            val isEnd = direction == SwipeToDismissBoxValue.EndToStart
+            val isStart = isRevealed && direction == SwipeToDismissBoxValue.StartToEnd
+            val isEnd = isRevealed && direction == SwipeToDismissBoxValue.EndToStart
             val brush = when {
                 isStart -> Brush.horizontalGradient(
                     colors = listOf(Color(0xFFDC2626), Color(0xFFEF4444).copy(alpha = 0.25f), Color.Transparent)

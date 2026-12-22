@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -33,6 +35,7 @@ import com.jobpilot.app.automation.AssistantHelper
 import com.jobpilot.app.automation.EmailDraftBuilder
 import com.jobpilot.app.automation.EmailIntentHelper
 import com.jobpilot.app.core.AppContainer
+import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.db.ReferralEntity
 import com.jobpilot.app.data.model.DashboardStats
@@ -131,10 +134,34 @@ fun JobPilotApp(container: AppContainer) {
     var smartApplyItem by remember { mutableStateOf<JobWithApplication?>(null) }
     var referralFinderJob by remember { mutableStateOf<JobEntity?>(null) }
     var reviewReferral by remember { mutableStateOf<ReferralEntity?>(null) }
+    var recentlyDeletedJobs by remember { mutableStateOf<List<JobEntity>>(emptyList()) }
+    var recentlyDeletedApps by remember { mutableStateOf<List<ApplicationEntity>>(emptyList()) }
 
     val showToast: (String) -> Unit = { msg ->
         scope.launch {
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val restoreLastJob: () -> Unit = {
+        val last = recentlyDeletedJobs.lastOrNull()
+        if (last != null) {
+            recentlyDeletedJobs = recentlyDeletedJobs.dropLast(1)
+            scope.launch {
+                container.repository.restoreJob(last)
+                showToast("Restored ${last.title}")
+            }
+        }
+    }
+
+    val restoreLastApplication: () -> Unit = {
+        val last = recentlyDeletedApps.lastOrNull()
+        if (last != null) {
+            recentlyDeletedApps = recentlyDeletedApps.dropLast(1)
+            scope.launch {
+                container.repository.restoreApplication(last)
+                showToast("Restored application")
+            }
         }
     }
 
@@ -257,6 +284,7 @@ fun JobPilotApp(container: AppContainer) {
                         filterState = filterState,
                         keyVaultStatus = keyVaultStatus,
                         chatCount = chatMessages.size,
+                        canRestoreDeleted = recentlyDeletedJobs.isNotEmpty(),
                         isScanning = isScanning,
                         isRescoring = isRescoring,
                         isSendingChat = isSendingChat,
@@ -291,6 +319,7 @@ fun JobPilotApp(container: AppContainer) {
                                 }
                             }
                         },
+                        onRestoreLastDeleted = restoreLastJob,
                         onOpenPastePost = { showPastePostSheet = true },
                         onOpenFilters = { showFilterSheet = true },
                         onOpenSetupKeys = { showApiKeysSheet = true },
@@ -334,8 +363,16 @@ fun JobPilotApp(container: AppContainer) {
                         },
                         onDeleteJob = { item ->
                             scope.launch {
+                                recentlyDeletedJobs = recentlyDeletedJobs + item.job
                                 container.repository.deleteJob(item.job.id)
-                                showToast("Removed ${item.job.title}")
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "Removed ${item.job.title}",
+                                    actionLabel = "Undo",
+                                    duration = SnackbarDuration.Long
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    restoreLastJob()
+                                }
                             }
                         }
                     )
@@ -343,6 +380,7 @@ fun JobPilotApp(container: AppContainer) {
                     AppTab.APPLICATIONS -> ApplicationsScreen(
                         allItems = jobsWithApps,
                         stats = stats,
+                        canRestoreDeleted = recentlyDeletedApps.isNotEmpty(),
                         sendingApplicationId = sendingApplicationId,
                         onPreviewPdf = { item -> previewItem = item },
                         onSendEmail = sendApplication,
@@ -362,15 +400,24 @@ fun JobPilotApp(container: AppContainer) {
                         },
                         onDeleteApplication = { item ->
                             scope.launch {
-                                val appId = item.application?.id
-                                if (appId != null) {
-                                    container.repository.deleteApplication(appId)
+                                val app = item.application
+                                if (app != null) {
+                                    recentlyDeletedApps = recentlyDeletedApps + app
+                                    container.repository.deleteApplication(app.id)
                                 } else {
                                     container.repository.deleteApplicationByJobId(item.job.id)
                                 }
-                                showToast("Removed ${item.job.title}")
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "Removed ${item.job.title}",
+                                    actionLabel = "Undo",
+                                    duration = SnackbarDuration.Long
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    restoreLastApplication()
+                                }
                             }
                         },
+                        onRestoreLastDeleted = restoreLastApplication,
                         onGoHome = { selectedTab = AppTab.HOME }
                     )
 
@@ -484,6 +531,14 @@ fun JobPilotApp(container: AppContainer) {
                             job = job
                         )
                     }
+                },
+                onFindContacts = { targetJob ->
+                    container.referralFinder.findContacts(
+                        company = targetJob.company,
+                        roleHint = targetJob.title,
+                        jobContactEmail = targetJob.contactEmail,
+                        jobContactName = targetJob.contactName
+                    )
                 },
                 onSendViaGmailApi = { updatedApp ->
                     sendingApplicationId = updatedApp.id

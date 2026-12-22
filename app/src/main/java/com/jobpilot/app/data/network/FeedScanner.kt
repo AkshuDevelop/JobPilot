@@ -95,7 +95,7 @@ class FeedScanner(
                 JobValidityChecker.isRelevantToTargetRoles(job.title, job.description, targetRoles)
             }
             .filter { job ->
-                !isForeignRestrictedJob(job.location, job.description, expandedPreferred)
+                !isForeignRestrictedJob(job.title, job.location, job.description, expandedPreferred)
             }
             .filter { job ->
                 if (expandedPreferred.isEmpty() && includeRemote) {
@@ -605,32 +605,41 @@ class FeedScanner(
     // ---- Smart Filtering & Helpers ----
 
     /**
-     * Filters out strictly Germany/EU/Canada/US-only postings unless they are explicitly
-     * worldwide/India-eligible or match one of the user's preferred locations.
+     * Filters out strictly US/Germany/EU/Canada/UK/Australia-only postings across title,
+     * location, and description unless they are explicitly India/worldwide/APAC/Asia-eligible
+     * or match one of the user's preferred locations.
      */
     private fun isForeignRestrictedJob(
+        title: String,
         location: String,
         description: String,
         expandedPreferred: List<String>
     ): Boolean {
         val locLower = location.lowercase(Locale.US)
-        if (locLower.isBlank()) return false
-
-        // Keep if explicitly matches user's preferred cities or India/Worldwide/APAC
-        if ("india" in locLower || "worldwide" in locLower || "anywhere" in locLower || "global" in locLower || "apac" in locLower) {
-            return false
-        }
-        if (expandedPreferred.any { it.lowercase(Locale.US) in locLower }) {
-            return false
-        }
-
-        val hasForeignGeo = FOREIGN_ONLY_LOC_REGEX.containsMatchIn(locLower)
-        if (hasForeignGeo) return true
-
+        val titleLower = title.lowercase(Locale.US)
         val descLower = description.lowercase(Locale.US)
-        return CITIZENSHIP_RESTRICT_REGEX.containsMatchIn(descLower) &&
-            "india" !in descLower &&
-            "worldwide" !in descLower
+        val combined = "$titleLower\n$locLower\n$descLower"
+
+        // Explicit India / worldwide / global / APAC / Asia eligibility overrides foreign city mentions
+        val explicitlyGlobalOrIndia = GLOBAL_OR_INDIA_REGEX.containsMatchIn(locLower) ||
+            GLOBAL_OR_INDIA_REGEX.containsMatchIn(titleLower) ||
+            expandedPreferred.any { it.lowercase(Locale.US) in locLower }
+
+        if (explicitlyGlobalOrIndia) return false
+
+        // Hard block explicit region-lock / work-auth restrictions anywhere in title/location/description
+        if (REGION_LOCK_REGEX.containsMatchIn(combined)) {
+            return !GLOBAL_OR_INDIA_REGEX.containsMatchIn(descLower)
+        }
+
+        // Check foreign city/country restrictions in location or title
+        if (FOREIGN_ONLY_LOC_REGEX.containsMatchIn(locLower) ||
+            FOREIGN_ONLY_LOC_REGEX.containsMatchIn(titleLower)
+        ) {
+            return true
+        }
+
+        return false
     }
 
     private fun buildRoleTokens(roleKeywords: List<String>): Set<String> {
@@ -766,12 +775,16 @@ class FeedScanner(
         private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
         private val REMOTE_REGEX = Regex("\\b(remote|work from home|wfh|anywhere)\\b", RegexOption.IGNORE_CASE)
         private val NCR_REGEX = Regex("\\b(delhi|new delhi|noida|greater noida|gurgaon|gurugram|faridabad|ghaziabad|ncr)\\b", RegexOption.IGNORE_CASE)
-        private val FOREIGN_ONLY_LOC_REGEX = Regex(
-            "\\b(germany|berlin|munich|hamburg|frankfurt|stuttgart|austria|vienna|switzerland|zurich|france|paris|netherlands|amsterdam|spain|madrid|barcelona|italy|poland|europe only|eu only|uk only|london|canada only|usa only|us only|united states only|united states|new york|san francisco|seattle|austin|boston|chicago|toronto|vancouver|latam only|emea only)\\b",
+        private val GLOBAL_OR_INDIA_REGEX = Regex(
+            "\\b(india|worldwide|anywhere|global|apac|asia)\\b",
             RegexOption.IGNORE_CASE
         )
-        private val CITIZENSHIP_RESTRICT_REGEX = Regex(
-            "\\b(us citizen|u\\.s\\. citizen|must be authorized to work in the u\\.s|no sponsorship|eu work permit required|german fluent|fluent in german)\\b",
+        private val REGION_LOCK_REGEX = Regex(
+            "\\b(us only|u\\.s\\. only|usa only|united states only|must be located in the us|must reside in the us|authorized to work in the us|authorized to work in the u\\.s|us work authorization|us citizen|u\\.s\\. citizen|us-based only|north america only|americas only|canada only|uk only|eu only|europe only|germany only|emea only|latam only|australia only|remote\\s*[-–(,]\\s*us\\b|us remote|no sponsorship|eu work permit required|german fluent|fluent in german)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val FOREIGN_ONLY_LOC_REGEX = Regex(
+            "\\b(germany|berlin|munich|hamburg|frankfurt|stuttgart|austria|vienna|switzerland|zurich|france|paris|netherlands|amsterdam|dublin|spain|madrid|barcelona|italy|poland|london|united states|san francisco|new york|seattle|austin|boston|chicago|los angeles|toronto|vancouver|sydney|us only|u\\.s\\. only|usa only|canada only|uk only|eu only|europe only)\\b",
             RegexOption.IGNORE_CASE
         )
         private val NOISE_ROLE_TOKENS = setOf("and", "the", "for", "with", "of", "in", "or")

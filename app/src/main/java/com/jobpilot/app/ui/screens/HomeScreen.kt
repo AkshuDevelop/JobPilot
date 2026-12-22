@@ -93,12 +93,14 @@ fun HomeScreen(
     filterState: JobFilterState,
     keyVaultStatus: KeyVaultStatus,
     chatCount: Int,
+    canRestoreDeleted: Boolean,
     isScanning: Boolean,
     isRescoring: Boolean,
     isSendingChat: Boolean,
     tailoringJobId: Long?,
     onScanSources: () -> Unit,
     onScoreAllJobs: () -> Unit,
+    onRestoreLastDeleted: () -> Unit,
     onOpenPastePost: () -> Unit,
     onOpenFilters: () -> Unit,
     onOpenSetupKeys: () -> Unit,
@@ -238,12 +240,12 @@ fun HomeScreen(
                         selectedIndex = selectedSegment,
                         onSelect = { selectedSegment = it }
                     )
-                    if (jobs.isNotEmpty()) {
+                    if (jobs.isNotEmpty() || canRestoreDeleted) {
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = buildString {
@@ -258,37 +260,47 @@ fun HomeScreen(
                                 color = colors.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                modifier = Modifier.weight(1f)
                             )
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.tile)
-                                    .border(0.75.dp, colors.borderHairline, CircleShape)
-                                    .clickable(enabled = !isRescoring, onClick = onScoreAllJobs)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                if (isRescoring) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(11.dp),
-                                        strokeWidth = 1.6.dp,
+                            if (canRestoreDeleted) {
+                                StatusPill(
+                                    text = "Restore Last",
+                                    containerColor = colors.emeraldTint,
+                                    contentColor = colors.emerald,
+                                    modifier = Modifier.clickable(onClick = onRestoreLastDeleted)
+                                )
+                            }
+                            if (jobs.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.tile)
+                                        .border(0.75.dp, colors.borderHairline, CircleShape)
+                                        .clickable(enabled = !isRescoring, onClick = onScoreAllJobs)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (isRescoring) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = colors.textPrimary
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = colors.textPrimary,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isRescoring) "Scoring..." else "Score All",
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = colors.textPrimary
                                     )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Outlined.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = colors.textPrimary,
-                                        modifier = Modifier.size(12.dp)
-                                    )
                                 }
-                                Text(
-                                    text = if (isRescoring) "Scoring..." else "Score All",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.textPrimary
-                                )
                             }
                         }
                     }

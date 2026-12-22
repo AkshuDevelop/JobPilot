@@ -425,6 +425,10 @@ class JobPilotRepository(
         applicationDao.deleteById(appId)
     }
 
+    suspend fun restoreApplication(app: ApplicationEntity): Long = withContext(Dispatchers.IO) {
+        applicationDao.upsert(app)
+    }
+
     // ---- Referrals CRUD ----
 
     suspend fun upsertReferral(referral: ReferralEntity): Long = withContext(Dispatchers.IO) {

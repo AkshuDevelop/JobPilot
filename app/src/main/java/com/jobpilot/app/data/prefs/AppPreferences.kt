@@ -65,14 +65,20 @@ class AppPreferences(private val context: Context) {
                 0
             }
 
+            val rawModel = prefs[KEY_GEMINI_MODEL]?.trim().orEmpty()
+            val normalizedModel = if (rawModel.isBlank() || rawModel.equals("gemini-2.5-flash", ignoreCase = true)) {
+                UserSettings.DEFAULT_GEMINI_MODEL
+            } else {
+                rawModel
+            }
+
             UserSettings(
                 appearanceMode = AppearanceMode.fromString(prefs[KEY_APPEARANCE_MODE]),
                 preferredLocations = prefs[KEY_PREFERRED_LOCATIONS]?.takeIf { it.isNotBlank() }
                     ?: UserSettings.DEFAULT_PREFERRED_LOCATIONS,
                 includeRemote = prefs[KEY_INCLUDE_REMOTE] ?: true,
                 expandNearbyCities = prefs[KEY_EXPAND_NEARBY_CITIES] ?: true,
-                geminiModel = prefs[KEY_GEMINI_MODEL]?.takeIf { it.isNotBlank() }
-                    ?: UserSettings.DEFAULT_GEMINI_MODEL,
+                geminiModel = normalizedModel,
                 dailyEmailCap = (prefs[KEY_DAILY_EMAIL_CAP] ?: UserSettings.DEFAULT_DAILY_EMAIL_CAP).coerceIn(1, 200),
                 emailsSentToday = sentToday.coerceAtLeast(0),
                 lastEmailResetDay = today,
@@ -102,8 +108,13 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setGeminiModel(model: String) {
+        val cleaned = model.trim()
         dataStore.edit {
-            it[KEY_GEMINI_MODEL] = model.trim().ifBlank { UserSettings.DEFAULT_GEMINI_MODEL }
+            it[KEY_GEMINI_MODEL] = if (cleaned.isBlank() || cleaned.equals("gemini-2.5-flash", ignoreCase = true)) {
+                UserSettings.DEFAULT_GEMINI_MODEL
+            } else {
+                cleaned
+            }
         }
     }
 
