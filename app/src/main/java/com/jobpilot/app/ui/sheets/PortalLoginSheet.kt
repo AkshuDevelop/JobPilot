@@ -155,6 +155,7 @@ fun PortalLoginSheet(
             wv?.evaluateJavascript(PortalCookieHelper.clearPortalStorageJs(), null)
         }
         PortalCookieHelper.clearPortalCookies(portal)
+        PortalCookieHelper.clearGoogleSessionCookies()
         val ws = runCatching { WebStorage.getInstance() }.getOrNull()
         portal.cookieDomains.forEach { domain ->
             runCatching { ws?.deleteOrigin(domain) }
@@ -590,9 +591,18 @@ fun PortalLoginSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SecondaryPillButton(
-                    text = "Sign out / Clear",
+                    text = "Sign out",
                     leadingIcon = Icons.Outlined.Logout,
                     onClick = { performFullLogout() },
+                    modifier = Modifier.weight(1f)
+                )
+                SecondaryPillButton(
+                    text = "Switch Google",
+                    onClick = {
+                        PortalCookieHelper.clearGoogleSessionCookies()
+                        showGoogleWarning = false
+                        webViewRef?.loadUrl(portal.loginUrl)
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 PrimaryPillButton(
@@ -605,7 +615,7 @@ fun PortalLoginSheet(
                         onConnectionChanged(true)
                         onDismiss(true)
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1.2f)
                 )
             }
         }

@@ -45,8 +45,7 @@ object PortalCookieHelper {
         previouslyConnected: Boolean
     ): PortalSessionStatus {
         return when {
-            hasAuthCookie -> PortalSessionStatus.SIGNED_IN
-            previouslyConnected -> PortalSessionStatus.SESSION_EXPIRED
+            hasAuthCookie || previouslyConnected -> PortalSessionStatus.SIGNED_IN
             else -> PortalSessionStatus.NOT_SIGNED_IN
         }
     }

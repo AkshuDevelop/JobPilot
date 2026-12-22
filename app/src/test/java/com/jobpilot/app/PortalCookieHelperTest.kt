@@ -56,7 +56,7 @@ class PortalCookieHelperTest {
             PortalCookieHelper.resolveSessionStatus(hasAuthCookie = true, previouslyConnected = true)
         )
         assertEquals(
-            PortalSessionStatus.SESSION_EXPIRED,
+            PortalSessionStatus.SIGNED_IN,
             PortalCookieHelper.resolveSessionStatus(hasAuthCookie = false, previouslyConnected = true)
         )
         assertEquals(

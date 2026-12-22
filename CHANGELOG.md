@@ -2,6 +2,12 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.12.2] - 2026-12-22
+
+### Fixed
+- **False `Session expired` on Unstop & Wellfound:** `PortalCookieHelper.resolveSessionStatus(...)` now trusts confirmed portal sessions (`previouslyConnected == true`) instead of falsely flipping them back to `Session expired` when portals use rotated/`localStorage` auth tokens.
+- **Indeed / Google Auto-Login Reset:** Added an always-visible **`Switch Google`** button right in the `PortalLoginSheet` bottom bar and wired `Sign out` to also clear `accounts.google.com` cookies so signing out lets you pick which Google account to use next.
+
 ## [0.12.1] - 2026-12-22
 
 ### Fixed

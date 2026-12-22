@@ -13,8 +13,8 @@ android {
         applicationId = "com.jobpilot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.12.1"
+        versionCode = 19
+        versionName = "0.12.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
