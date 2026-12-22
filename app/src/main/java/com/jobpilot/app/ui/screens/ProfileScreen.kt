@@ -385,28 +385,6 @@ fun ProfileScreen(
             }
         }
 
-        item(key = "connected_portals") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeaderLabel("Connected Portals")
-                ArchitecturalCard(contentPadding = 0.dp) {
-                    PortalType.entries.forEachIndexed { idx, portal ->
-                        val connected = portal.name in settings.connectedPortals
-                        if (idx > 0) {
-                            HorizontalDivider(color = colors.borderHairline, thickness = 0.75.dp)
-                        }
-                        EngineRow(
-                            icon = Icons.Outlined.PersonSearch,
-                            title = portal.label,
-                            subtitle = if (connected) "Session cookies active" else "Sign in for full JD & referral access",
-                            badge = if (connected) "Connected" else "Sign in",
-                            badgeActive = connected,
-                            onClick = { onOpenPortalLogin(portal) }
-                        )
-                    }
-                }
-            }
-        }
-
         item(key = "job_preferences") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeaderLabel("Job Preferences")

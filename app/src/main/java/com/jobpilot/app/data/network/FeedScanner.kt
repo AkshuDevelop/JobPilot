@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -113,10 +114,52 @@ class FeedScanner(
                 async { emptyList() }
             }
 
+            val linkedInGuestJobs = if ("LinkedIn" in effectiveSources) {
+                async {
+                    runCatching {
+                        fetchLinkedInGuestJobs(
+                            targetRoles = keywords,
+                            preferredLocations = expandedPreferred,
+                            includeRemote = includeRemote,
+                            isEarlyCareer = isEarlyCareer
+                        )
+                    }.getOrDefault(emptyList())
+                }
+            } else {
+                async { emptyList() }
+            }
+            val unstopPublicJobs = if ("Unstop" in effectiveSources) {
+                async {
+                    runCatching {
+                        fetchUnstopPublicJobs(
+                            targetRoles = keywords,
+                            isEarlyCareer = isEarlyCareer
+                        )
+                    }.getOrDefault(emptyList())
+                }
+            } else {
+                async { emptyList() }
+            }
+            val internshalaPublicJobs = if ("Internshala" in effectiveSources) {
+                async {
+                    runCatching {
+                        fetchInternshalaPublicJobs(
+                            targetRoles = keywords,
+                            preferredLocations = expandedPreferred
+                        )
+                    }.getOrDefault(emptyList())
+                }
+            } else {
+                async { emptyList() }
+            }
+
             buildList {
                 addAll(greenhouseJobs.awaitAll().flatten())
                 addAll(leverJobs.awaitAll().flatten())
                 addAll(ashbyJobs.awaitAll().flatten())
+                addAll(linkedInGuestJobs.await())
+                addAll(unstopPublicJobs.await())
+                addAll(internshalaPublicJobs.await())
                 addAll(bingJobs.await())
                 addAll(ddgJobs.await())
                 addAll(remotiveJobs.await())
@@ -870,6 +913,74 @@ class FeedScanner(
             }
     }
 
+    // ---- Zero-Login Individual Leaf-Listing Unpackers ----
+
+    private fun fetchLinkedInGuestJobs(
+        targetRoles: List<String>,
+        preferredLocations: List<String>,
+        includeRemote: Boolean,
+        isEarlyCareer: Boolean
+    ): List<DiscoveredJob> {
+        val queries = mutableListOf<String>()
+        val primaryRole = targetRoles.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Software Engineer Intern"
+        val city = preferredLocations.firstOrNull { !it.equals("remote", ignoreCase = true) } ?: "India"
+        val expFilter = if (isEarlyCareer) "&f_E=1,2" else ""
+        queries += "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${encodeUrl(primaryRole)}&location=${encodeUrl(city)}$expFilter"
+        if (includeRemote) {
+            queries += "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${encodeUrl(primaryRole)}&location=India&f_WT=2$expFilter"
+        }
+        val out = mutableListOf<DiscoveredJob>()
+        for (url in queries) {
+            val html = executeGet(url, client = shortClient) ?: continue
+            out.addAll(parseLinkedInGuestHtml(html))
+        }
+        return out.distinctBy { it.url.lowercase(Locale.US) }.take(30)
+    }
+
+    private fun fetchUnstopPublicJobs(
+        targetRoles: List<String>,
+        isEarlyCareer: Boolean
+    ): List<DiscoveredJob> {
+        val term = targetRoles.firstOrNull()?.takeIf { it.isNotBlank() } ?: "software"
+        val oppType = if (isEarlyCareer) "internships" else "jobs"
+        val url = "https://unstop.com/api/public/opportunity/search-new?opportunity=$oppType&searchTerm=${encodeUrl(term)}&per_page=25"
+        val body = executeGet(url, client = shortClient) ?: return emptyList()
+        return parseUnstopPublicJson(body, oppType)
+    }
+
+    private fun fetchInternshalaPublicJobs(
+        targetRoles: List<String>,
+        preferredLocations: List<String>
+    ): List<DiscoveredJob> {
+        val primary = targetRoles.firstOrNull()?.lowercase(Locale.US).orEmpty()
+        val slug = when {
+            "android" in primary || "kotlin" in primary -> "android-app-development"
+            "ai" in primary || "ml" in primary || "machine learning" in primary -> "machine-learning"
+            "data" in primary -> "data-science"
+            "backend" in primary || "node" in primary -> "backend-development"
+            "full" in primary -> "full-stack-development"
+            "python" in primary -> "python-django"
+            else -> "software-development"
+        }
+        val city = preferredLocations.firstOrNull { !it.equals("remote", ignoreCase = true) }
+            ?.lowercase(Locale.US)?.replace(" ", "-")
+        val urls = buildList {
+            add("https://internshala.com/internships/${slug}-internship/")
+            if (!city.isNullOrBlank()) {
+                add("https://internshala.com/internships/${slug}-internship-in-$city/")
+            }
+        }
+        val out = mutableListOf<DiscoveredJob>()
+        for (url in urls) {
+            val html = executeGet(url, client = shortClient) ?: continue
+            out.addAll(parseInternshalaListingHtml(html))
+        }
+        return out.distinctBy { it.url.lowercase(Locale.US) }.take(25)
+    }
+
+    private fun encodeUrl(value: String): String =
+        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+
     private fun executeGet(url: String, client: OkHttpClient = httpClient): String? {
         val request = Request.Builder()
             .url(url)
@@ -928,6 +1039,127 @@ class FeedScanner(
             "class=\"result__snippet\"[^>]*>(.*?)</a>",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
+
+        internal fun parseLinkedInGuestHtml(html: String): List<DiscoveredJob> {
+            if (html.isBlank()) return emptyList()
+            val doc = Jsoup.parse(html)
+            val cards = doc.select("li, div.base-card, div.job-search-card")
+            val out = mutableListOf<DiscoveredJob>()
+            for (card in cards) {
+                val linkEl = card.selectFirst("a.base-card__full-link, a[href*='/jobs/view/']") ?: continue
+                val rawHref = linkEl.attr("href").trim().substringBefore("?")
+                val idMatch = Regex("/jobs/view/(?:[^/]*-)?(\\d{6,})").find(rawHref)
+                val cleanUrl = if (idMatch != null) {
+                    "https://www.linkedin.com/jobs/view/${idMatch.groupValues[1]}"
+                } else {
+                    rawHref
+                }
+                val title = card.selectFirst("h3.base-search-card__title, h3, .sr-only")?.text()?.trim().orEmpty()
+                    .ifBlank { linkEl.text().trim() }
+                val company = card.selectFirst("h4.base-search-card__subtitle, h4, a.hidden-nested-link")?.text()?.trim().orEmpty()
+                val location = card.selectFirst("span.job-search-card__location")?.text()?.trim().orEmpty()
+                if (title.isBlank() || cleanUrl.isBlank()) continue
+                if (!JobUrlFilter.isIndividualJobUrl(cleanUrl, title)) continue
+                val isRemote = location.contains("remote", ignoreCase = true) || title.contains("remote", ignoreCase = true)
+                out += DiscoveredJob(
+                    title = title,
+                    company = company,
+                    location = location.ifBlank { if (isRemote) "Remote" else "India" },
+                    source = "LinkedIn",
+                    url = cleanUrl,
+                    description = "",
+                    isRemote = isRemote,
+                    isNcr = NCR_REGEX.containsMatchIn(location)
+                )
+            }
+            return out.distinctBy { it.url.lowercase(Locale.US) }
+        }
+
+        internal fun parseUnstopPublicJson(rawJson: String, opportunityType: String = "internships"): List<DiscoveredJob> {
+            if (rawJson.isBlank()) return emptyList()
+            return runCatching {
+                val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+                val root = json.parseToJsonElement(rawJson) as? kotlinx.serialization.json.JsonObject ?: return emptyList()
+                val dataField = root["data"]
+                val dataArr: kotlinx.serialization.json.JsonArray = when (dataField) {
+                    is kotlinx.serialization.json.JsonObject ->
+                        dataField["data"] as? kotlinx.serialization.json.JsonArray ?: return emptyList()
+                    is kotlinx.serialization.json.JsonArray -> dataField
+                    else -> return emptyList()
+                }
+                val out = mutableListOf<DiscoveredJob>()
+                for (el in dataArr) {
+                    val obj = el as? kotlinx.serialization.json.JsonObject ?: continue
+                    val id = (obj["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                    if (id <= 0L) continue
+                    val title = (obj["title"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                    val publicUrl = (obj["public_url"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                    val slug = title.lowercase(Locale.US)
+                        .replace(Regex("[^a-z0-9]+"), "-")
+                        .trim('-')
+                        .ifBlank { "opportunity" }
+                    val cleanUrl = when {
+                        publicUrl.startsWith("http") -> publicUrl
+                        publicUrl.isNotBlank() -> "https://unstop.com/${publicUrl.trimStart('/')}"
+                        else -> "https://unstop.com/$opportunityType/$slug-$id"
+                    }
+                    if (!JobUrlFilter.isIndividualJobUrl(cleanUrl, title)) continue
+                    val orgObj = obj["organisation"] as? kotlinx.serialization.json.JsonObject
+                    val company = (orgObj?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                    val locArr = obj["locations"] as? kotlinx.serialization.json.JsonArray
+                    val location = (locArr?.firstOrNull() as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim().orEmpty()
+                        .ifBlank { "India" }
+                    val isRemote = location.contains("remote", ignoreCase = true) ||
+                        location.contains("work from home", ignoreCase = true)
+                    out += DiscoveredJob(
+                        title = title,
+                        company = company,
+                        location = location,
+                        source = "Unstop",
+                        url = cleanUrl,
+                        description = "",
+                        isRemote = isRemote,
+                        isNcr = NCR_REGEX.containsMatchIn(location)
+                    )
+                }
+                out.distinctBy { it.url.lowercase(Locale.US) }
+            }.getOrDefault(emptyList())
+        }
+
+        internal fun parseInternshalaListingHtml(html: String): List<DiscoveredJob> {
+            if (html.isBlank()) return emptyList()
+            val doc = Jsoup.parse(html)
+            val cards = doc.select("div.individual_internship, div.internship_meta")
+            val out = mutableListOf<DiscoveredJob>()
+            for (card in cards) {
+                val linkEl = card.selectFirst("a[href*='/internship/detail/'], a[href*='/job/detail/']") ?: continue
+                val href = linkEl.attr("href").trim()
+                val cleanUrl = when {
+                    href.startsWith("http") -> href.substringBefore("?")
+                    href.startsWith("/") -> "https://internshala.com${href.substringBefore("?")}"
+                    else -> continue
+                }
+                val title = card.selectFirst("h3.job-internship-name, .job-internship-name, .profile")?.text()?.trim().orEmpty()
+                    .ifBlank { linkEl.text().trim() }
+                val company = card.selectFirst("p.company-name, .company_name, .company-name")?.text()?.trim().orEmpty()
+                val location = card.selectFirst(".locations, .location_link")?.text()?.trim().orEmpty()
+                val stipend = card.selectFirst(".stipend")?.text()?.trim().orEmpty()
+                if (title.isBlank() || !JobUrlFilter.isIndividualJobUrl(cleanUrl, title)) continue
+                val isRemote = location.contains("work from home", ignoreCase = true) ||
+                    location.contains("remote", ignoreCase = true)
+                out += DiscoveredJob(
+                    title = title,
+                    company = company,
+                    location = location.ifBlank { if (isRemote) "Work from Home" else "India" },
+                    source = "Internshala",
+                    url = cleanUrl,
+                    description = if (stipend.isNotBlank()) "Stipend: $stipend" else "",
+                    isRemote = isRemote,
+                    isNcr = NCR_REGEX.containsMatchIn(location)
+                )
+            }
+            return out.distinctBy { it.url.lowercase(Locale.US) }
+        }
 
         private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
         private val REMOTE_REGEX = Regex("\\b(remote|work from home|wfh|anywhere)\\b", RegexOption.IGNORE_CASE)

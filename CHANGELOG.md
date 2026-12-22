@@ -2,6 +2,14 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.11.0] - 2026-12-22
+
+### Fixed
+- **Duplicate Connected Portals Removed:** Removed the legacy inline `Connected Portals` block from `ProfileScreen` so only the single `Connected Portals & Logins` hub card remains under `Look`.
+- **White Page on Portal Sign-In Fixed:** Updated `PortalLoginSheet` with `loadWithOverviewMode`, `useWideViewPort`, `javaScriptCanOpenWindowsAutomatically`, custom-scheme blocking (`linkedin://`/`intent://`), white background initialization, and an inline error/reload banner.
+- **Zero-Login Leaf-Listing Unpackers Restored Volume:** Added concurrent **LinkedIn Guest Job API**, **Unstop Public JSON API**, and **Internshala Jsoup Card Unpacker** inside `FeedScanner` so search pages unpack directly into verified individual leaf job URLs instead of leaving the feed sparse.
+- **Non-Destructive Startup Purge:** `purgeInvalidSearchJobs()` now removes only invalid search/aggregator URLs on startup without deleting real individual listings when filters change.
+
 ## [0.10.0] - 2026-12-22
 
 ### Added

@@ -297,23 +297,10 @@ class JobPilotRepository(
     }
 
     suspend fun purgeInvalidSearchJobs(): Int = withContext(Dispatchers.IO) {
-        val currentSettings = preferences.getSettingsSnapshot()
-        val preferredLocs = LocationClusterHelper.parseLocationList(currentSettings.preferredLocations)
         val allJobs = jobDao.getAllJobs()
         var purged = 0
         for (job in allJobs) {
-            val validUrl = JobUrlFilter.isIndividualJobUrl(job.url, job.title)
-            val gatePassed = JobValidityChecker.passesDeterministicGate(
-                title = job.title,
-                location = job.location,
-                description = job.description,
-                userCountry = currentSettings.country,
-                preferredLocations = preferredLocs,
-                includeRemote = currentSettings.includeRemote,
-                selectedSeniorities = currentSettings.selectedSeniorities,
-                selectedJobTypes = currentSettings.selectedJobTypes
-            ).passed
-            if (!validUrl || !gatePassed) {
+            if (!JobUrlFilter.isIndividualJobUrl(job.url, job.title)) {
                 jobDao.deleteById(job.id)
                 purged++
             }
