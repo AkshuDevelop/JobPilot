@@ -100,9 +100,15 @@ class TailoringPipeline(
             masterResumeRawText = profileEntity.rawText
         ).getOrElse { return@withContext Result.failure(it) }
 
+        val safeEducation = sanitizeEducation(
+            entries = eval.tailoredResume.education,
+            profile = applicantProfile,
+            rawText = profileEntity.rawText
+        )
         val safeTailoredResume = eval.tailoredResume.copy(
             fullName = if (realName != "Candidate") realName else eval.tailoredResume.fullName,
-            email = realEmail.ifBlank { eval.tailoredResume.email }
+            email = realEmail.ifBlank { eval.tailoredResume.email },
+            education = safeEducation
         )
 
         // Guard against producing a blank PDF (header+education only) when rawText has real content
@@ -233,6 +239,93 @@ class TailoringPipeline(
             github = profile.githubUrl.trim().ifBlank { resume.github },
             portfolio = profile.portfolioUrl.trim().ifBlank { resume.portfolio },
             education = mergedEdu
+        )
+    }
+
+    /**
+     * Prevents hallucinated/bare "Expected Graduation" dates without a year by enforcing
+     * the candidate's real graduation year from [profile] or raw resume text.
+     */
+    private fun sanitizeEducation(
+        entries: List<EducationEntry>,
+        profile: ApplicantProfile?,
+        rawText: String
+    ): List<EducationEntry> {
+        val realGradYear = profile?.graduationYear?.trim()?.takeIf { YEAR_REGEX.containsMatchIn(it) }
+            ?: EXPECTED_GRAD_YEAR_REGEX.find(rawText)?.groupValues?.getOrNull(1).orEmpty()
+        val realRangeFromRaw = EDU_RANGE_REGEX.find(rawText)?.value?.trim().orEmpty()
+
+        val sourceEntries = if (entries.isEmpty() && profile != null && profile.college.isNotBlank()) {
+            listOf(
+                EducationEntry(
+                    institution = profile.college.trim(),
+                    degree = listOf(profile.degree.trim(), profile.branch.trim())
+                        .filter { it.isNotBlank() }
+                        .joinToString(" in "),
+                    location = profile.currentLocation.trim(),
+                    dateRange = realRangeFromRaw.ifBlank {
+                        if (realGradYear.isNotBlank()) "Expected $realGradYear" else ""
+                    },
+                    gpa = profile.cgpa.trim()
+                )
+            )
+        } else {
+            entries
+        }
+
+        return sourceEntries.mapIndexed { idx, entry ->
+            val rawDate = entry.dateRange.trim()
+            val hasYear = YEAR_REGEX.containsMatchIn(rawDate)
+            val fixedDate = when {
+                hasYear -> rawDate
+                rawDate.contains("expected", ignoreCase = true) ||
+                    rawDate.contains("grad", ignoreCase = true) ||
+                    rawDate.isBlank() -> {
+                    when {
+                        realRangeFromRaw.isNotBlank() && idx == 0 -> realRangeFromRaw
+                        realGradYear.isNotBlank() -> "Expected $realGradYear"
+                        else -> ""
+                    }
+                }
+                else -> rawDate
+            }
+
+            val cleanedHighlights = entry.highlights.mapNotNull { h ->
+                val trimmed = h.trim()
+                val bareExpected = (trimmed.contains("expected graduation", ignoreCase = true) ||
+                    trimmed.contains("expected grad", ignoreCase = true)) &&
+                    !YEAR_REGEX.containsMatchIn(trimmed)
+                when {
+                    !bareExpected -> trimmed
+                    realGradYear.isNotBlank() -> "Expected Graduation: $realGradYear"
+                    else -> null
+                }
+            }
+
+            val fixedGpa = entry.gpa.ifBlank {
+                if (idx == 0) profile?.cgpa?.trim().orEmpty() else ""
+            }
+            val fixedInstitution = entry.institution.ifBlank {
+                if (idx == 0) profile?.college?.trim().orEmpty() else ""
+            }
+
+            entry.copy(
+                institution = fixedInstitution,
+                dateRange = fixedDate,
+                gpa = fixedGpa,
+                highlights = cleanedHighlights
+            )
+        }
+    }
+
+    companion object {
+        private val YEAR_REGEX = Regex("\\b(19|20)\\d{2}\\b")
+        private val EXPECTED_GRAD_YEAR_REGEX = Regex(
+            "(?:expected\\s+grad(?:uation)?|grad(?:uating)?|class\\s+of)[:\\s\\-–—]*(20\\d{2})",
+            RegexOption.IGNORE_CASE
+        )
+        private val EDU_RANGE_REGEX = Regex(
+            "\\b(20\\d{2})\\s*[-–—]\\s*(20\\d{2})\\b"
         )
     }
 }

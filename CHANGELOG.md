@@ -2,6 +2,11 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.7.2] - 2026-12-22
+
+### Fixed
+- **Education Graduation Date Guard:** Post-processes `tailoredResume.education` inside `TailoringPipeline` so bare `"Expected Graduation"` without a year is replaced with the candidate's real graduation year or date range from `ApplicantProfile` or raw resume text (e.g., `2024 - 2027` / `Expected Graduation: 2027`).
+
 ## [0.7.1] - 2026-12-22
 
 ### Fixed
