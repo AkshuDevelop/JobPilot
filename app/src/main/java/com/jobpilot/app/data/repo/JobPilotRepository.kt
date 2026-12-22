@@ -10,7 +10,9 @@ import com.jobpilot.app.data.db.ResumeProfileEntity
 import com.jobpilot.app.data.model.DashboardStats
 import com.jobpilot.app.data.model.DiscoveredJob
 import com.jobpilot.app.data.model.JobStage
+import com.jobpilot.app.data.model.JobValidityChecker
 import com.jobpilot.app.data.model.JobWithApplication
+import com.jobpilot.app.data.model.LocationClusterHelper
 import com.jobpilot.app.data.model.ReferralStatus
 import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.data.model.ScanSummary
@@ -55,6 +57,11 @@ class JobPilotRepository(
 
     val jobsWithApplications: Flow<List<JobWithApplication>> =
         jobDao.observeJobsWithApplications().map { list ->
+            list.map { JobWithApplication(job = it.job, application = it.application) }
+        }
+
+    fun observeSavedJobs(): Flow<List<JobWithApplication>> =
+        jobDao.observeSavedJobsWithApplications().map { list ->
             list.map { JobWithApplication(job = it.job, application = it.application) }
         }
 
@@ -106,9 +113,15 @@ class JobPilotRepository(
 
     /**
      * Inserts newly discovered jobs while strictly skipping duplicates already stored in Room.
-     * Existing jobs are never overwritten or re-scored.
+     * Existing jobs are never overwritten or re-scored. Newly inserted jobs receive an instant
+     * local scam/validity check + baseline match score so they never sit at "Unscored".
      */
     suspend fun ingestDiscoveredJobs(discovered: List<DiscoveredJob>): Int = withContext(Dispatchers.IO) {
+        val currentSettings = preferences.getSettingsSnapshot()
+        val resume = resumeProfileDao.getProfile()
+        val targetRoles = parseRoles(currentSettings.targetRoles)
+        val preferredLocs = LocationClusterHelper.parseLocationList(currentSettings.preferredLocations)
+
         var inserted = 0
         val now = System.currentTimeMillis()
         for (item in discovered) {
@@ -116,18 +129,45 @@ class JobPilotRepository(
             val hash = normalizeAndHash(item.url, item.company, item.title)
             if (jobDao.existsByHash(hash)) continue
 
+            val cleanTitle = item.title.trim().ifBlank { "Untitled Role" }
+            val cleanCompany = item.company.trim()
+            val cleanSource = item.source.trim().ifBlank { "Web" }
+            val cleanUrl = item.url.trim()
+            val cleanDesc = item.description.trim()
+            val cleanEmail = item.contactEmail.trim()
+
+            val validity = JobValidityChecker.evaluate(
+                title = cleanTitle,
+                company = cleanCompany,
+                location = item.location.trim(),
+                url = cleanUrl,
+                source = cleanSource,
+                description = cleanDesc,
+                contactEmail = cleanEmail,
+                isRemote = item.isRemote,
+                resume = resume,
+                targetRoles = targetRoles,
+                preferredLocations = preferredLocs,
+                expandNearby = currentSettings.expandNearbyCities,
+                includeRemote = currentSettings.includeRemote
+            )
+
             val entity = JobEntity(
                 normalizedUrlHash = hash,
-                title = item.title.trim().ifBlank { "Untitled Role" },
-                company = item.company.trim(),
+                title = cleanTitle,
+                company = cleanCompany,
                 location = item.location.trim(),
-                source = item.source.trim().ifBlank { "Web" },
-                url = item.url.trim(),
-                description = item.description.trim(),
-                matchScore = -1,
+                source = cleanSource,
+                url = cleanUrl,
+                description = cleanDesc,
+                matchScore = validity.matchScore,
+                matchRationale = validity.matchRationale,
                 isRemote = item.isRemote,
                 isNcr = item.isNcr,
-                contactEmail = item.contactEmail.trim(),
+                hasRedFlags = validity.redFlags.isNotEmpty(),
+                redFlagsJson = json.encodeToString(validity.redFlags),
+                validityStatus = validity.status,
+                contactEmail = cleanEmail,
                 contactName = item.contactName.trim(),
                 createdAt = now,
                 updatedAt = now
@@ -140,23 +180,81 @@ class JobPilotRepository(
         inserted
     }
 
+    suspend fun rescoreAllJobsLocally(): Int = withContext(Dispatchers.IO) {
+        val currentSettings = preferences.getSettingsSnapshot()
+        val resume = resumeProfileDao.getProfile()
+        val targetRoles = parseRoles(currentSettings.targetRoles)
+        val preferredLocs = LocationClusterHelper.parseLocationList(currentSettings.preferredLocations)
+        val allJobs = jobDao.getAllJobs()
+        val now = System.currentTimeMillis()
+
+        var updated = 0
+        for (job in allJobs) {
+            val validity = JobValidityChecker.evaluate(
+                title = job.title,
+                company = job.company,
+                location = job.location,
+                url = job.url,
+                source = job.source,
+                description = job.description,
+                contactEmail = job.contactEmail,
+                isRemote = job.isRemote,
+                resume = resume,
+                targetRoles = targetRoles,
+                preferredLocations = preferredLocs,
+                expandNearby = currentSettings.expandNearbyCities,
+                includeRemote = currentSettings.includeRemote
+            )
+            jobDao.update(
+                job.copy(
+                    matchScore = validity.matchScore,
+                    matchRationale = validity.matchRationale,
+                    hasRedFlags = validity.redFlags.isNotEmpty(),
+                    redFlagsJson = json.encodeToString(validity.redFlags),
+                    validityStatus = validity.status,
+                    updatedAt = now
+                )
+            )
+            updated++
+        }
+        updated
+    }
+
+    suspend fun saveJobScoreAndValidity(
+        jobId: Long,
+        matchScore: Int,
+        matchRationale: String,
+        validityStatus: String,
+        redFlags: List<String>
+    ) = withContext(Dispatchers.IO) {
+        val existing = jobDao.getJobById(jobId) ?: return@withContext
+        jobDao.update(
+            existing.copy(
+                matchScore = matchScore.coerceIn(0, 100),
+                matchRationale = matchRationale,
+                validityStatus = validityStatus,
+                hasRedFlags = redFlags.isNotEmpty(),
+                redFlagsJson = json.encodeToString(redFlags),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
     suspend fun scanAllSources(): ScanSummary = withContext(Dispatchers.IO) {
         val currentSettings = preferences.getSettingsSnapshot()
-        val targetRoles = currentSettings.targetRoles
-            .split(',')
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
+        val targetRoles = parseRoles(currentSettings.targetRoles)
 
         val collected = mutableListOf<DiscoveredJob>()
         val succeeded = mutableListOf<String>()
         val errors = mutableListOf<String>()
 
-        // Free public JSON job feeds (zero API key required)
+        // Free public JSON job feeds (zero API key required: Remotive, Arbeitnow, Jobicy, RemoteOK)
         runCatching {
             feedScanner.scanFreeFeeds(
                 targetRoles = targetRoles,
-                remoteOnly = currentSettings.remoteOnly,
-                ncrOnly = currentSettings.ncrOnly
+                preferredLocations = currentSettings.preferredLocations,
+                expandNearby = currentSettings.expandNearbyCities,
+                includeRemote = currentSettings.includeRemote
             )
         }.onSuccess { jobs ->
             collected.addAll(jobs)
@@ -170,8 +268,9 @@ class JobPilotRepository(
         if (serperKey.isNotBlank()) {
             val queries = serperClient.buildHiddenJobDorkQueries(
                 targetRoles = targetRoles,
-                remoteOnly = currentSettings.remoteOnly,
-                ncrOnly = currentSettings.ncrOnly
+                preferredLocations = currentSettings.preferredLocations,
+                expandNearby = currentSettings.expandNearbyCities,
+                includeRemote = currentSettings.includeRemote
             )
             var serperAnySuccess = false
             for (query in queries) {
@@ -207,6 +306,24 @@ class JobPilotRepository(
             return@withContext existing
         }
 
+        val currentSettings = preferences.getSettingsSnapshot()
+        val resume = resumeProfileDao.getProfile()
+        val validity = JobValidityChecker.evaluate(
+            title = parsed.title.ifBlank { "Untitled Role" },
+            company = parsed.company,
+            location = parsed.location,
+            url = parsed.url,
+            source = parsed.source,
+            description = parsed.description,
+            contactEmail = parsed.contactEmail,
+            isRemote = parsed.isRemote,
+            resume = resume,
+            targetRoles = parseRoles(currentSettings.targetRoles),
+            preferredLocations = LocationClusterHelper.parseLocationList(currentSettings.preferredLocations),
+            expandNearby = currentSettings.expandNearbyCities,
+            includeRemote = currentSettings.includeRemote
+        )
+
         val now = System.currentTimeMillis()
         val entity = JobEntity(
             normalizedUrlHash = hash,
@@ -216,9 +333,13 @@ class JobPilotRepository(
             source = parsed.source,
             url = parsed.url,
             description = parsed.description,
-            matchScore = -1,
+            matchScore = validity.matchScore,
+            matchRationale = validity.matchRationale,
             isRemote = parsed.isRemote,
             isNcr = parsed.isNcr,
+            hasRedFlags = validity.redFlags.isNotEmpty(),
+            redFlagsJson = json.encodeToString(validity.redFlags),
+            validityStatus = validity.status,
             contactEmail = parsed.contactEmail,
             contactName = parsed.contactName,
             createdAt = now,
@@ -396,6 +517,10 @@ class JobPilotRepository(
 
     suspend fun recordEmailSent(): Int {
         return preferences.incrementEmailsSentToday()
+    }
+
+    private fun parseRoles(rawRoles: String): List<String> {
+        return rawRoles.split(',').map { it.trim() }.filter { it.isNotBlank() }
     }
 
     private fun normalizeUrl(rawUrl: String): String {

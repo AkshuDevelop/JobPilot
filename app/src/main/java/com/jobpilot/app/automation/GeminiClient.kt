@@ -26,7 +26,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
 /**
- * Single-call Gemini 2.5 Flash client using BYO API key from [SecureKeyVault].
+ * Single-call Gemini client using BYO API key from [SecureKeyVault].
+ * Default model: `gemini-3.5-flash-lite` (switchable via [activeModel] / [setModel]).
  * Loads `assets/resume-tailor-skill.md` lazily and caches it as `system_instruction`.
  */
 class GeminiClient(
@@ -35,6 +36,17 @@ class GeminiClient(
     private val json: Json,
     private val keyVault: SecureKeyVault
 ) {
+    @Volatile
+    var activeModel: String = DEFAULT_MODEL
+        private set
+
+    fun setModel(model: String) {
+        val cleaned = model.trim()
+        if (cleaned.isNotBlank()) {
+            activeModel = cleaned
+        }
+    }
+
     @Volatile
     private var cachedSkillInstruction: String? = null
 
@@ -105,8 +117,8 @@ class GeminiClient(
             appendLine("- redFlags: list any unpaid work, training bond, fee/deposit, commission-only, or suspicious terms found in the JD (empty array if none).")
             appendLine("- tailoredResume.skillLines: categorized plain-text lines (\"Languages\", \"Frameworks & Libraries\", \"Tools & Infrastructure\", \"AI & Data\"). Omit empty categories. Every skill MUST be evidenced in tailoredResume.projects or tailoredResume.experiences.")
             appendLine("- tailoredResume.projects: 2-3 highest-scoring projects, each with 2-3 verifiable bullets.")
-            appendLine("- emailSubject/emailBody: concise, human, anti-slop cold application email (under 140 words).")
-            appendLine("- referralDraftSubject/referralDraftBody: concise referral request draft (never auto-sent; user must approve).")
+            appendLine("- emailSubject/emailBody: genuinely human-written, first-person developer cold email (100-170 words) directly elaborating on the candidate's real matching projects, stack, and implementation details from Master Resume. Sound like a real engineer reaching out, NOT a bot. ZERO AI cliches (never write \"I am thrilled\", \"I am excited to apply\", \"leverage my skills\", \"dynamic environment\", \"delve\", \"passionate\", \"synergy\", \"fast-paced\", or em dashes).")
+            appendLine("- referralDraftSubject/referralDraftBody: short, conversational, genuinely human first-person referral note referencing 1-2 real matching projects from Master Resume (never auto-sent; user must approve). ZERO AI cliches or em dashes.")
             appendLine("- Return raw JSON only. No markdown fences or prose outside the JSON object.")
         }
 
@@ -228,6 +240,25 @@ class GeminiClient(
         }
     }
 
+    /**
+     * Sends a tiny JSON ping to the currently selected [activeModel] and reports latency or error.
+     */
+    suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
+        val model = activeModel
+        val startMs = System.currentTimeMillis()
+        executeGenerateContent(
+            apiKey = apiKey,
+            systemInstruction = "Respond strictly with JSON.",
+            userPrompt = "Return {\"status\":\"ok\"}.",
+            jsonMode = true,
+            temperature = 0.0
+        ).map {
+            val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            "Connected to $model (${elapsedMs}ms)"
+        }
+    }
+
     private fun executeGenerateContent(
         apiKey: String,
         systemInstruction: String,
@@ -235,7 +266,8 @@ class GeminiClient(
         jsonMode: Boolean,
         temperature: Double
     ): Result<String> {
-        val url = "$GEMINI_BASE_URL/models/$DEFAULT_MODEL:generateContent?key=$apiKey"
+        val model = activeModel.ifBlank { DEFAULT_MODEL }
+        val url = "$GEMINI_BASE_URL/models/$model:generateContent?key=$apiKey"
         val requestBodyJson = buildJsonObject {
             put("system_instruction", buildJsonObject {
                 put("parts", buildJsonArray {
@@ -352,7 +384,13 @@ class GeminiClient(
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        val SUPPORTED_MODELS: List<String> = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash"
+        )
         private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
         private const val SKILL_ASSET_PATH = "resume-tailor-skill.md"
         private const val MAX_JD_CHARS = 12_000

@@ -1,7 +1,10 @@
 package com.jobpilot.app.ui.sheets
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,32 +33,49 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.jobpilot.app.automation.GeminiClient
 import com.jobpilot.app.data.db.ChatMessageEntity
+import com.jobpilot.app.data.model.LocationClusterHelper
 import com.jobpilot.app.data.prefs.UserSettings
 import com.jobpilot.app.data.security.KeyVaultStatus
 import com.jobpilot.app.ui.components.ArchitecturalCard
 import com.jobpilot.app.ui.components.PrimaryPillButton
 import com.jobpilot.app.ui.components.SecondaryPillButton
+import com.jobpilot.app.ui.components.SectionHeaderLabel
+import com.jobpilot.app.ui.components.StatusPill
 import com.jobpilot.app.ui.theme.JobPilotTheme
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ApiKeysSheet(
     keyVaultStatus: KeyVaultStatus,
+    currentGeminiModel: String,
     onDismiss: () -> Unit,
-    onSaveKeys: (geminiKey: String, serperKey: String) -> Unit,
+    onSaveKeys: (geminiKey: String, serperKey: String, apolloKey: String, geminiModel: String) -> Unit,
+    onTestGeminiKey: suspend (geminiKeyOverride: String, model: String) -> Result<String>,
     onClearKeys: () -> Unit
 ) {
     val colors = JobPilotTheme.colors
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     var geminiInput by remember { mutableStateOf("") }
     var serperInput by remember { mutableStateOf("") }
+    var apolloInput by remember { mutableStateOf("") }
+    var selectedModel by remember(currentGeminiModel) {
+        mutableStateOf(currentGeminiModel.ifBlank { GeminiClient.DEFAULT_MODEL })
+    }
+    var isTesting by remember { mutableStateOf(false) }
+    var testMessage by remember { mutableStateOf<String?>(null) }
+    var testSuccess by remember { mutableStateOf<Boolean?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -71,7 +92,7 @@ fun ApiKeysSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "BYO API Keys",
+                text = "BYO API Keys & Model",
                 style = MaterialTheme.typography.headlineSmall,
                 color = colors.textPrimary
             )
@@ -95,13 +116,89 @@ fun ApiKeysSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            SectionHeaderLabel("Gemini Model")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                GeminiClient.SUPPORTED_MODELS.forEach { model ->
+                    val active = selectedModel == model
+                    StatusPill(
+                        text = model,
+                        containerColor = if (active) colors.cta else colors.tile,
+                        contentColor = if (active) colors.ctaText else colors.textPrimary,
+                        modifier = Modifier.clickable { selectedModel = model }
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = selectedModel,
+                onValueChange = { selectedModel = it.trim() },
+                label = { Text("Custom model ID (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            SecondaryPillButton(
+                text = if (isTesting) "Testing Gemini..." else "Test Gemini Key",
+                leadingIcon = Icons.Outlined.CheckCircle,
+                enabled = !isTesting && (geminiInput.isNotBlank() || keyVaultStatus.hasGeminiKey),
+                onClick = {
+                    isTesting = true
+                    testMessage = null
+                    testSuccess = null
+                    scope.launch {
+                        onTestGeminiKey(geminiInput.trim(), selectedModel.trim().ifBlank { GeminiClient.DEFAULT_MODEL })
+                            .onSuccess { msg ->
+                                testSuccess = true
+                                testMessage = msg
+                            }
+                            .onFailure { err ->
+                                testSuccess = false
+                                testMessage = err.message ?: "Connection failed"
+                            }
+                        isTesting = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (!testMessage.isNullOrBlank()) {
+                ArchitecturalCard(
+                    containerColor = if (testSuccess == true) colors.emeraldTint else colors.dangerTint,
+                    borderColor = if (testSuccess == true) colors.emerald.copy(alpha = 0.25f) else colors.danger.copy(alpha = 0.25f),
+                    contentPadding = 12.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = testMessage!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (testSuccess == true) colors.emerald else colors.danger
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = serperInput,
                 onValueChange = { serperInput = it },
                 label = {
                     Text(
                         if (keyVaultStatus.hasSerperKey) "Serper API Key (Active — leave blank to keep)"
-                        else "Serper API Key (Optional)"
+                        else "Serper API Key (Optional — dorks & LinkedIn finder)"
+                    )
+                },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = apolloInput,
+                onValueChange = { apolloInput = it },
+                label = {
+                    Text(
+                        if (keyVaultStatus.hasApolloKey) "Apollo.io API Key (Active — leave blank to keep)"
+                        else "Apollo.io API Key (Optional — referral contacts)"
                     )
                 },
                 visualTransformation = PasswordVisualTransformation(),
@@ -110,10 +207,15 @@ fun ApiKeysSheet(
             )
 
             PrimaryPillButton(
-                text = "Save Keys",
+                text = "Save Keys & Model",
                 leadingIcon = Icons.Outlined.Key,
                 onClick = {
-                    onSaveKeys(geminiInput.trim(), serperInput.trim())
+                    onSaveKeys(
+                        geminiInput.trim(),
+                        serperInput.trim(),
+                        apolloInput.trim(),
+                        selectedModel.trim().ifBlank { GeminiClient.DEFAULT_MODEL }
+                    )
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -189,18 +291,21 @@ fun PastePostSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FilterSheet(
     settings: UserSettings,
     onDismiss: () -> Unit,
-    onApply: (remoteOnly: Boolean, ncrOnly: Boolean, minMatchScore: Int) -> Unit
+    onApply: (preferredLocations: String, includeRemote: Boolean, expandNearby: Boolean, minMatchScore: Int) -> Unit
 ) {
     val colors = JobPilotTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var remoteOnly by remember(settings.remoteOnly) { mutableStateOf(settings.remoteOnly) }
-    var ncrOnly by remember(settings.ncrOnly) { mutableStateOf(settings.ncrOnly) }
+    var locationsInput by remember(settings.preferredLocations) { mutableStateOf(settings.preferredLocations) }
+    var includeRemote by remember(settings.includeRemote) { mutableStateOf(settings.includeRemote) }
+    var expandNearby by remember(settings.expandNearbyCities) { mutableStateOf(settings.expandNearbyCities) }
     var minScore by remember(settings.minMatchScore) { mutableFloatStateOf(settings.minMatchScore.toFloat()) }
+
+    val quickCities = listOf("Bangalore", "Delhi", "Hyderabad", "Mumbai", "Pune", "Chennai", "Kolkata", "Chandigarh")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -211,42 +316,80 @@ fun FilterSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Filter Radar",
+                text = "Filter Radar & Locations",
                 style = MaterialTheme.typography.headlineSmall,
                 color = colors.textPrimary
             )
 
             ArchitecturalCard(contentPadding = 16.dp) {
+                OutlinedTextField(
+                    value = locationsInput,
+                    onValueChange = { locationsInput = it },
+                    label = { Text("Preferred cities (comma-separated)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    quickCities.forEach { city ->
+                        val active = locationsInput.contains(city, ignoreCase = true)
+                        StatusPill(
+                            text = if (active) city else "+ $city",
+                            containerColor = if (active) colors.cta else colors.tile,
+                            contentColor = if (active) colors.ctaText else colors.textPrimary,
+                            modifier = Modifier.clickable {
+                                val current = LocationClusterHelper.parseLocationList(locationsInput).toMutableList()
+                                val matchIdx = current.indexOfFirst { it.equals(city, ignoreCase = true) }
+                                if (matchIdx >= 0) current.removeAt(matchIdx) else current.add(city)
+                                locationsInput = current.joinToString(", ")
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Remote roles only", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Text("Include Remote roles", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                     Switch(
-                        checked = remoteOnly,
-                        onCheckedChange = { remoteOnly = it },
+                        checked = includeRemote,
+                        onCheckedChange = { includeRemote = it },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = colors.ctaText,
                             checkedTrackColor = colors.cta
                         )
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Delhi NCR only", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Expand nearby cities", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                        val hint = remember(locationsInput) { LocationClusterHelper.formatExpandedHint(locationsInput) }
+                        if (hint.isNotBlank()) {
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted
+                            )
+                        }
+                    }
                     Switch(
-                        checked = ncrOnly,
-                        onCheckedChange = { ncrOnly = it },
+                        checked = expandNearby,
+                        onCheckedChange = { expandNearby = it },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = colors.ctaText,
                             checkedTrackColor = colors.cta
@@ -271,7 +414,7 @@ fun FilterSheet(
 
             PrimaryPillButton(
                 text = "Apply Filters",
-                onClick = { onApply(remoteOnly, ncrOnly, minScore.roundToInt()) },
+                onClick = { onApply(locationsInput.trim(), includeRemote, expandNearby, minScore.roundToInt()) },
                 modifier = Modifier.fillMaxWidth()
             )
         }

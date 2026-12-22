@@ -2,6 +2,8 @@ package com.jobpilot.app.automation
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import com.google.android.gms.auth.GoogleAuthException
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
@@ -15,6 +17,7 @@ import com.jobpilot.app.data.security.SecureKeyVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.security.MessageDigest
 
 /**
  * Manages Gmail OAuth sign-in using strictly the `gmail.send` scope ONLY.
@@ -48,9 +51,11 @@ class GmailAuthManager(
             keyVault.gmailAccountEmail = email
             Result.success(email)
         } catch (e: ApiException) {
+            val sha1Hint = getAppSigningSha1()
             val msg = when (e.statusCode) {
-                10 -> "Google OAuth is not configured for this build's SHA-1 fingerprint (DEVELOPER_ERROR 10). Register the app's package name & SHA-1 in Google Cloud Console with Gmail API enabled."
-                12500 -> "Google Sign-In failed (12500). Verify Google Cloud OAuth consent screen & SHA-1 setup."
+                7 -> "Network error during Google Sign-In (code 7). Check your internet connection and retry."
+                10 -> "Google OAuth DEVELOPER_ERROR (10): register package '${context.packageName}' with SHA-1 '$sha1Hint' in Google Cloud Console and enable the Gmail API."
+                12500 -> "Google Sign-In failed (12500). Verify OAuth consent screen test users, Gmail API enablement, and SHA-1 '$sha1Hint'."
                 12501 -> "Google Sign-In was cancelled."
                 else -> "Google Sign-In failed (code ${e.statusCode}): ${e.message ?: "unknown error"}"
             }
@@ -92,6 +97,32 @@ class GmailAuthManager(
         } catch (e: IOException) {
             Result.failure(IOException("Network error acquiring Gmail token: ${e.message}", e))
         }
+    }
+
+    /**
+     * Computes this APK's live signing certificate SHA-1 fingerprint (colon-separated uppercase hex)
+     * so users can copy the exact value into Google Cloud Console for Android OAuth setup.
+     */
+    fun getAppSigningSha1(): String {
+        return runCatching {
+            val pm = context.packageManager
+            val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo
+                val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo?.signingCertificateHistory
+                }
+                sigs?.firstOrNull()?.toByteArray()
+            } else {
+                val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (certBytes == null) return "Unavailable"
+            val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+            digest.joinToString(":") { "%02X".format(it) }
+        }.getOrElse { "Unavailable" }
     }
 
     companion object {

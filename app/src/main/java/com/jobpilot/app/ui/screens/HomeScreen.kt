@@ -21,17 +21,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
@@ -39,7 +39,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -47,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,7 +61,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jobpilot.app.data.model.JobValidityStatus
 import com.jobpilot.app.data.model.JobWithApplication
+import com.jobpilot.app.data.model.LocationClusterHelper
 import com.jobpilot.app.data.prefs.UserSettings
 import com.jobpilot.app.data.security.KeyVaultStatus
 import com.jobpilot.app.ui.components.ActionTile
@@ -71,7 +73,9 @@ import com.jobpilot.app.ui.components.EmptyStateAction
 import com.jobpilot.app.ui.components.EmptyStateCard
 import com.jobpilot.app.ui.components.MatchScorePill
 import com.jobpilot.app.ui.components.RedFlagPill
+import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
+import com.jobpilot.app.ui.components.ValidityPill
 import com.jobpilot.app.ui.theme.JobPilotTheme
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -84,42 +88,65 @@ fun HomeScreen(
     keyVaultStatus: KeyVaultStatus,
     chatCount: Int,
     isScanning: Boolean,
+    isRescoring: Boolean,
     isSendingChat: Boolean,
     tailoringJobId: Long?,
     onScanSources: () -> Unit,
+    onScoreAllJobs: () -> Unit,
     onOpenPastePost: () -> Unit,
     onOpenFilters: () -> Unit,
     onOpenSetupKeys: () -> Unit,
     onOpenChatHistory: () -> Unit,
     onSendChat: (String) -> Unit,
-    onTailorJob: (JobWithApplication) -> Unit,
     onSmartApplyJob: (JobWithApplication) -> Unit,
+    onFindReferral: (JobWithApplication) -> Unit,
     onToggleSaveJob: (JobWithApplication) -> Unit,
-    onPreviewTailored: (JobWithApplication) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = JobPilotTheme.colors
     var searchQuery by remember { mutableStateOf("") }
     var chatDraft by remember { mutableStateOf("") }
+    var selectedSegment by remember { mutableIntStateOf(0) } // 0 = All, 1 = Saved, 2 = Verified
 
-    val filteredJobs = remember(jobs, searchQuery, settings.remoteOnly, settings.ncrOnly, settings.minMatchScore) {
+    val expandedLocations = remember(settings.preferredLocations, settings.expandNearbyCities) {
+        LocationClusterHelper.expandLocations(settings.preferredLocations, settings.expandNearbyCities)
+    }
+
+    val savedCount = remember(jobs) { jobs.count { it.job.isSaved } }
+    val verifiedCount = remember(jobs) {
+        jobs.count { it.job.validityStatus.equals(JobValidityStatus.VERIFIED.name, ignoreCase = true) }
+    }
+
+    val filteredJobs = remember(jobs, searchQuery, selectedSegment, expandedLocations, settings.includeRemote, settings.minMatchScore) {
         jobs.filter { item ->
             val job = item.job
+            val matchesSegment = when (selectedSegment) {
+                1 -> job.isSaved
+                2 -> job.validityStatus.equals(JobValidityStatus.VERIFIED.name, ignoreCase = true)
+                else -> true
+            }
             val matchesQuery = searchQuery.isBlank() ||
                 job.title.contains(searchQuery, ignoreCase = true) ||
                 job.company.contains(searchQuery, ignoreCase = true) ||
                 job.location.contains(searchQuery, ignoreCase = true) ||
                 job.source.contains(searchQuery, ignoreCase = true)
-            val matchesRemote = !settings.remoteOnly || job.isRemote
-            val matchesNcr = !settings.ncrOnly || job.isNcr
-            val matchesScore = job.matchScore < 0 || job.matchScore >= settings.minMatchScore
-            matchesQuery && matchesRemote && matchesNcr && matchesScore
+            val matchesLocation = if (selectedSegment == 1) {
+                true // Always show saved jobs regardless of location filter
+            } else {
+                LocationClusterHelper.matchesUserLocations(
+                    location = job.location,
+                    isRemote = job.isRemote,
+                    preferred = expandedLocations,
+                    includeRemote = settings.includeRemote
+                )
+            }
+            val matchesScore = if (selectedSegment == 1) true else job.matchScore < 0 || job.matchScore >= settings.minMatchScore
+            matchesSegment && matchesQuery && matchesLocation && matchesScore
         }
     }
 
     val activeFilterCount = listOf(
-        settings.remoteOnly,
-        settings.ncrOnly,
+        settings.preferredLocations.isNotBlank(),
         settings.minMatchScore > 0
     ).count { it }
 
@@ -147,42 +174,70 @@ fun HomeScreen(
                         onScan = onScanSources,
                         onOpenFilters = onOpenFilters
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     QuickSearchAndPasteBar(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
                         onPasteClick = onOpenPastePost
                     )
-                }
-            }
-
-            if (settings.remoteOnly || settings.ncrOnly) {
-                item(key = "active_filters") {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(horizontal = 2.dp)
-                    ) {
-                        if (settings.remoteOnly) {
-                            StatusPill(
-                                text = "Remote only",
-                                containerColor = colors.emeraldTint,
-                                contentColor = colors.emerald,
-                                dotColor = colors.emerald
+                    Spacer(Modifier.height(10.dp))
+                    SegmentedPillControl(
+                        options = listOf("All", "Saved ($savedCount)", "Verified ($verifiedCount)"),
+                        selectedIndex = selectedSegment,
+                        onSelect = { selectedSegment = it }
+                    )
+                    if (jobs.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = buildString {
+                                    if (settings.includeRemote) append("Remote")
+                                    if (settings.preferredLocations.isNotBlank()) {
+                                        if (isNotEmpty()) append(" + ")
+                                        append(settings.preferredLocations)
+                                    }
+                                    if (isEmpty()) append("All locations")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
-                        }
-                        if (settings.ncrOnly) {
-                            StatusPill(
-                                text = "NCR only",
-                                containerColor = colors.tile,
-                                contentColor = colors.textPrimary
-                            )
-                        }
-                        if (settings.minMatchScore > 0) {
-                            StatusPill(
-                                text = "Min ${settings.minMatchScore}%",
-                                containerColor = colors.tile,
-                                contentColor = colors.textSecondary
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.tile)
+                                    .border(0.75.dp, colors.borderHairline, CircleShape)
+                                    .clickable(enabled = !isRescoring, onClick = onScoreAllJobs)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (isRescoring) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(11.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = colors.textPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isRescoring) "Scoring..." else "Score All",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textPrimary
+                                )
+                            }
                         }
                     }
                 }
@@ -192,16 +247,32 @@ fun HomeScreen(
                 item(key = "empty_home") {
                     val hasAnyJobs = jobs.isNotEmpty()
                     EmptyStateCard(
-                        icon = if (hasAnyJobs) Icons.Outlined.Search else Icons.Outlined.Radar,
-                        title = if (hasAnyJobs) "No roles match your filters" else "No roles discovered yet",
-                        message = if (hasAnyJobs) {
-                            "Loosen your search or filter settings to see all ${jobs.size} discovered roles."
-                        } else if (!keyVaultStatus.hasGeminiKey && !keyVaultStatus.hasSerperKey) {
-                            "Add your BYO Gemini & Serper keys, scan free public feeds, or paste a LinkedIn / X hiring post to get started."
-                        } else {
-                            "Run a source scan or paste a hiring post directly to score fit and generate a 1-page ATS resume."
+                        icon = when {
+                            selectedSegment == 1 -> Icons.Outlined.BookmarkBorder
+                            hasAnyJobs -> Icons.Outlined.Search
+                            else -> Icons.Outlined.Radar
                         },
-                        actions = if (hasAnyJobs) {
+                        title = when {
+                            selectedSegment == 1 -> "No saved roles yet"
+                            selectedSegment == 2 && hasAnyJobs -> "No verified roles match"
+                            hasAnyJobs -> "No roles match your filters"
+                            else -> "No roles discovered yet"
+                        },
+                        message = when {
+                            selectedSegment == 1 -> "Tap Save on any job card to bookmark it here for quick access."
+                            hasAnyJobs -> "Adjust your preferred cities, include Remote, or lower the minimum match score to see all ${jobs.size} roles."
+                            !keyVaultStatus.hasGeminiKey && !keyVaultStatus.hasSerperKey -> "Add your BYO Gemini & Serper keys, scan free public feeds, or paste a LinkedIn / X hiring post to get started."
+                            else -> "Run a source scan or paste a hiring post directly to auto-score fit and verify legitimacy."
+                        },
+                        actions = if (selectedSegment == 1) {
+                            listOf(
+                                EmptyStateAction(
+                                    label = "Show All Roles",
+                                    primary = true,
+                                    onClick = { selectedSegment = 0 }
+                                )
+                            )
+                        } else if (hasAnyJobs) {
                             listOf(
                                 EmptyStateAction(
                                     label = "Adjust Filters",
@@ -211,7 +282,10 @@ fun HomeScreen(
                                 ),
                                 EmptyStateAction(
                                     label = "Clear Search",
-                                    onClick = { searchQuery = "" }
+                                    onClick = {
+                                        searchQuery = ""
+                                        selectedSegment = 0
+                                    }
                                 )
                             )
                         } else {
@@ -245,14 +319,8 @@ fun HomeScreen(
                     JobDiscoveryCard(
                         item = item,
                         isTailoring = tailoringJobId == item.job.id,
-                        onTailor = {
-                            if (item.application?.tailoredPdfPath?.isNotBlank() == true) {
-                                onPreviewTailored(item)
-                            } else {
-                                onTailorJob(item)
-                            }
-                        },
                         onSmartApply = { onSmartApplyJob(item) },
+                        onFindReferral = { onFindReferral(item) },
                         onToggleSave = { onToggleSaveJob(item) }
                     )
                 }
@@ -464,13 +532,12 @@ private fun QuickSearchAndPasteBar(
 private fun JobDiscoveryCard(
     item: JobWithApplication,
     isTailoring: Boolean,
-    onTailor: () -> Unit,
     onSmartApply: () -> Unit,
+    onFindReferral: () -> Unit,
     onToggleSave: () -> Unit
 ) {
     val colors = JobPilotTheme.colors
     val job = item.job
-    val hasPdf = !item.application?.tailoredPdfPath.isNullOrBlank()
     val redFlagCount = remember(job.redFlagsJson, job.hasRedFlags) {
         if (!job.hasRedFlags) 0 else countJsonArray(job.redFlagsJson).coerceAtLeast(1)
     }
@@ -516,6 +583,7 @@ private fun JobDiscoveryCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            ValidityPill(validityStatus = job.validityStatus)
             MatchScorePill(score = job.matchScore)
             if (job.source.isNotBlank()) {
                 StatusPill(
@@ -527,13 +595,6 @@ private fun JobDiscoveryCard(
             if (job.isRemote) {
                 StatusPill(
                     text = "Remote",
-                    containerColor = colors.tile,
-                    contentColor = colors.textSecondary
-                )
-            }
-            if (job.isNcr) {
-                StatusPill(
-                    text = "NCR",
                     containerColor = colors.tile,
                     contentColor = colors.textSecondary
                 )
@@ -570,17 +631,17 @@ private fun JobDiscoveryCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ActionTile(
-                icon = if (hasPdf) Icons.Rounded.Description else Icons.Outlined.Description,
-                label = if (hasPdf) "View PDF" else "Tailor PDF",
-                emphasized = !hasPdf,
+                icon = Icons.Outlined.OpenInBrowser,
+                label = "Smart Apply",
+                emphasized = true,
                 isLoading = isTailoring,
-                onClick = onTailor,
+                onClick = onSmartApply,
                 modifier = Modifier.weight(1f)
             )
             ActionTile(
-                icon = Icons.Outlined.OpenInBrowser,
-                label = "Smart Apply",
-                onClick = onSmartApply,
+                icon = Icons.Outlined.PersonSearch,
+                label = "Referral",
+                onClick = onFindReferral,
                 modifier = Modifier.weight(1f)
             )
             ActionTile(

@@ -26,6 +26,10 @@ interface JobDao {
     fun observeJobsWithApplications(): Flow<List<JobWithApplicationRelation>>
 
     @Transaction
+    @Query("SELECT * FROM jobs WHERE isSaved = 1 ORDER BY updatedAt DESC")
+    fun observeSavedJobsWithApplications(): Flow<List<JobWithApplicationRelation>>
+
+    @Transaction
     @Query("SELECT * FROM jobs WHERE id = :jobId LIMIT 1")
     fun observeJobWithApplication(jobId: Long): Flow<JobWithApplicationRelation?>
 

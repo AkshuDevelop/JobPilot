@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 
 /**
  * Orchestrates the full end-to-end tailoring workflow for a single job:
@@ -28,6 +29,22 @@ class TailoringPipeline(
     private val atsPdfBuilder: AtsPdfBuilder,
     private val json: Json
 ) {
+    /**
+     * One-tap Smart Apply helper: returns the existing tailored [ApplicationEntity] immediately
+     * if its PDF file is already present on disk, otherwise runs [tailorJob] automatically.
+     */
+    suspend fun ensureTailoredApplication(job: JobEntity): Result<ApplicationEntity> =
+        withContext(Dispatchers.IO) {
+            val existing = repository.getApplicationByJobId(job.id)
+            if (existing != null &&
+                existing.tailoredPdfPath.isNotBlank() &&
+                File(existing.tailoredPdfPath).exists()
+            ) {
+                return@withContext Result.success(existing)
+            }
+            tailorJob(job)
+        }
+
     suspend fun tailorJob(job: JobEntity): Result<ApplicationEntity> = withContext(Dispatchers.IO) {
         val profileEntity = repository.resumeProfile.firstOrNull()
             ?: return@withContext Result.failure(

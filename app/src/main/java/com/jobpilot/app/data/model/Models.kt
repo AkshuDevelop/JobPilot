@@ -58,6 +58,30 @@ enum class AppearanceMode(val label: String) {
 }
 
 @Serializable
+enum class JobValidityStatus(val label: String) {
+    VERIFIED("Verified"),
+    CAUTION("Caution"),
+    LIKELY_SCAM("Likely Scam");
+
+    companion object {
+        fun fromString(value: String?): JobValidityStatus {
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: CAUTION
+        }
+    }
+}
+
+@Serializable
+data class ReferralCandidate(
+    val name: String = "",
+    val title: String = "",
+    val company: String = "",
+    val linkedInUrl: String = "",
+    val email: String = "",
+    val source: String = "",
+    val snippet: String = ""
+)
+
+@Serializable
 data class EducationEntry(
     val institution: String = "",
     val degree: String = "",

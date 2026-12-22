@@ -1,6 +1,8 @@
 package com.jobpilot.app.data.network
 
 import com.jobpilot.app.data.model.DiscoveredJob
+import com.jobpilot.app.data.model.LocationClusterHelper
+import com.jobpilot.app.data.model.ReferralCandidate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -74,6 +76,47 @@ class SerperClient(
         }
     }
 
+    suspend fun searchReferralPeople(
+        apiKey: String,
+        company: String,
+        roleHint: String = "",
+        num: Int = 8
+    ): List<ReferralCandidate> = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank() || company.isBlank()) return@withContext emptyList()
+
+        val roleClause = if (roleHint.isNotBlank()) {
+            """ (engineer OR recruiter OR "hiring manager" OR talent OR founder OR "${roleHint.trim()}")"""
+        } else {
+            """ (engineer OR recruiter OR "hiring manager" OR talent OR founder)"""
+        }
+        val query = """site:linkedin.com/in "${company.trim()}"$roleClause"""
+        val results = executeSearch(apiKey, query, num.coerceIn(1, 15))
+
+        results.mapNotNull { item ->
+            val url = item.link.trim()
+            if (!url.contains("linkedin.com/in", ignoreCase = true)) return@mapNotNull null
+
+            val cleaned = item.title
+                .replace(Regex("\\s*[|\\-–—]\\s*LinkedIn.*$", RegexOption.IGNORE_CASE), "")
+                .trim()
+            val parts = cleaned.split(Regex("\\s+[\\-–—|]\\s+"), limit = 2)
+            val name = parts.getOrNull(0)?.trim().orEmpty()
+            val title = parts.getOrNull(1)?.trim().orEmpty()
+            val email = EMAIL_REGEX.find(item.snippet)?.value.orEmpty()
+
+            if (name.isBlank()) return@mapNotNull null
+            ReferralCandidate(
+                name = name,
+                title = title,
+                company = company.trim(),
+                linkedInUrl = url,
+                email = email,
+                source = "LinkedIn Dork",
+                snippet = item.snippet.trim()
+            )
+        }
+    }
+
     suspend fun searchBenchmarkPostings(
         apiKey: String,
         roleTitle: String,
@@ -91,30 +134,37 @@ class SerperClient(
 
     fun buildHiddenJobDorkQueries(
         targetRoles: List<String>,
-        remoteOnly: Boolean,
-        ncrOnly: Boolean
+        preferredLocations: String,
+        expandNearby: Boolean,
+        includeRemote: Boolean
     ): List<String> {
         val rolesClause = targetRoles
             .map { it.trim() }
             .filter { it.isNotBlank() }
-            .take(4)
+            .take(5)
             .joinToString(" OR ") { "\"$it\"" }
-            .ifBlank { "\"Android Developer\" OR \"Software Engineer Intern\" OR \"AI ML Intern\"" }
+            .ifBlank { "\"AI ML Intern\" OR \"Android Developer\" OR \"Software Engineer Intern\"" }
 
-        val locationClause = when {
-            remoteOnly && ncrOnly -> "(\"remote\" OR \"work from home\" OR \"Delhi\" OR \"Noida\" OR \"Gurgaon\" OR \"Gurugram\" OR \"NCR\")"
-            remoteOnly -> "(\"remote\" OR \"work from home\")"
-            ncrOnly -> "(\"Delhi\" OR \"Noida\" OR \"Gurgaon\" OR \"Gurugram\" OR \"NCR\")"
-            else -> ""
+        val expandedCities = LocationClusterHelper.expandLocations(preferredLocations, expandNearby)
+        val locationTerms = buildList {
+            if (includeRemote) add("\"remote\"")
+            addAll(expandedCities.take(8).map { "\"$it\"" })
+        }
+        val locSuffix = if (locationTerms.isNotEmpty()) {
+            " (${locationTerms.joinToString(" OR ")})"
+        } else {
+            ""
         }
 
-        val locSuffix = if (locationClause.isNotBlank()) " $locationClause" else ""
-
         return listOf(
+            "site:linkedin.com/jobs ($rolesClause)$locSuffix",
             "site:linkedin.com/posts ($rolesClause) (\"hiring\" OR \"looking for\" OR \"DM\" OR \"send resume\")$locSuffix",
-            "site:x.com ($rolesClause) (\"hiring\" OR \"apply\" OR \"DM\")$locSuffix",
+            "site:internshala.com ($rolesClause)$locSuffix",
+            "site:wellfound.com ($rolesClause)$locSuffix",
+            "site:naukri.com ($rolesClause)$locSuffix",
             "site:docs.google.com/forms ($rolesClause) (\"hiring\" OR \"intern\" OR \"apply\")$locSuffix",
-            "(site:greenhouse.io OR site:lever.co OR site:ashbyhq.com) ($rolesClause)$locSuffix"
+            "(site:greenhouse.io OR site:lever.co OR site:ashbyhq.com) ($rolesClause)$locSuffix",
+            "site:x.com ($rolesClause) (\"hiring\" OR \"apply\" OR \"DM\")$locSuffix"
         )
     }
 
@@ -142,6 +192,9 @@ class SerperClient(
         return when {
             "linkedin.com/posts" in lower -> "LinkedIn Post"
             "linkedin.com/jobs" in lower -> "LinkedIn Jobs"
+            "internshala.com" in lower -> "Internshala"
+            "wellfound.com" in lower -> "Wellfound"
+            "naukri.com" in lower -> "Naukri"
             "x.com" in lower || "twitter.com" in lower -> "X Post"
             "docs.google.com/forms" in lower -> "Google Form"
             "greenhouse.io" in lower -> "Greenhouse"
@@ -153,7 +206,10 @@ class SerperClient(
 
     private fun cleanTitle(rawTitle: String): String {
         return rawTitle
-            .replace(Regex("\\s*[|\\-–—]\\s*(LinkedIn|X|Twitter|Greenhouse|Lever|Ashby|Google Forms).*$", RegexOption.IGNORE_CASE), "")
+            .replace(
+                Regex("\\s*[|\\-–—]\\s*(LinkedIn|X|Twitter|Greenhouse|Lever|Ashby|Google Forms|Internshala|Wellfound|Naukri).*$", RegexOption.IGNORE_CASE),
+                ""
+            )
             .trim()
             .ifBlank { rawTitle.trim() }
     }
@@ -181,12 +237,18 @@ class SerperClient(
     }
 
     private fun inferLocation(text: String, isRemote: Boolean, isNcr: Boolean): String {
+        val lower = text.lowercase(Locale.US)
         return when {
             isRemote && isNcr -> "Remote / Delhi NCR"
             isRemote -> "Remote"
-            Regex("\\b(gurgaon|gurugram)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Gurugram, NCR"
-            Regex("\\bnoida\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Noida, NCR"
-            Regex("\\b(delhi|new delhi|ncr)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) -> "Delhi NCR"
+            "bengaluru" in lower || "bangalore" in lower -> "Bangalore"
+            "gurgaon" in lower || "gurugram" in lower -> "Gurugram, NCR"
+            "noida" in lower -> "Noida, NCR"
+            "delhi" in lower || "ncr" in lower -> "Delhi NCR"
+            "hyderabad" in lower -> "Hyderabad"
+            "pune" in lower -> "Pune"
+            "mumbai" in lower -> "Mumbai"
+            "chennai" in lower -> "Chennai"
             else -> ""
         }
     }
@@ -203,6 +265,6 @@ class SerperClient(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
         private val REMOTE_REGEX = Regex("\\b(remote|work from home|wfh|anywhere|distributed)\\b", RegexOption.IGNORE_CASE)
-        private val NCR_REGEX = Regex("\\b(delhi|new delhi|noida|gurgaon|gurugram|faridabad|ghaziabad|ncr)\\b", RegexOption.IGNORE_CASE)
+        private val NCR_REGEX = Regex("\\b(delhi|new delhi|noida|greater noida|gurgaon|gurugram|faridabad|ghaziabad|ncr)\\b", RegexOption.IGNORE_CASE)
     }
 }

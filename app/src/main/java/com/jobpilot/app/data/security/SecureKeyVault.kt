@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 data class KeyVaultStatus(
     val hasGeminiKey: Boolean = false,
     val hasSerperKey: Boolean = false,
+    val hasApolloKey: Boolean = false,
     val gmailConnected: Boolean = false,
     val gmailEmail: String = ""
 )
@@ -35,6 +36,13 @@ class SecureKeyVault(context: Context) {
             refreshStatus()
         }
 
+    var apolloApiKey: String
+        get() = prefs.getString(KEY_APOLLO_API, "").orEmpty().trim()
+        set(value) {
+            prefs.edit().putString(KEY_APOLLO_API, value.trim()).apply()
+            refreshStatus()
+        }
+
     var gmailClientId: String
         get() = prefs.getString(KEY_GMAIL_CLIENT_ID, "").orEmpty().trim()
         set(value) {
@@ -53,6 +61,8 @@ class SecureKeyVault(context: Context) {
 
     fun hasSerperKey(): Boolean = serperApiKey.isNotBlank()
 
+    fun hasApolloKey(): Boolean = apolloApiKey.isNotBlank()
+
     fun isGmailConnected(): Boolean = gmailAccountEmail.isNotBlank()
 
     fun clearGmailAccount() {
@@ -70,6 +80,7 @@ class SecureKeyVault(context: Context) {
         return KeyVaultStatus(
             hasGeminiKey = !prefs.getString(KEY_GEMINI_API, "").isNullOrBlank(),
             hasSerperKey = !prefs.getString(KEY_SERPER_API, "").isNullOrBlank(),
+            hasApolloKey = !prefs.getString(KEY_APOLLO_API, "").isNullOrBlank(),
             gmailConnected = email.isNotBlank(),
             gmailEmail = email
         )
@@ -83,6 +94,7 @@ class SecureKeyVault(context: Context) {
         private const val PREFS_FILE = "jobpilot_secure_vault"
         private const val KEY_GEMINI_API = "gemini_api_key"
         private const val KEY_SERPER_API = "serper_api_key"
+        private const val KEY_APOLLO_API = "apollo_api_key"
         private const val KEY_GMAIL_CLIENT_ID = "gmail_client_id"
         private const val KEY_GMAIL_ACCOUNT_EMAIL = "gmail_account_email"
 

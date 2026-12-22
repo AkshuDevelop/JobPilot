@@ -191,6 +191,37 @@ fun RedFlagPill(
 }
 
 @Composable
+fun ValidityPill(
+    validityStatus: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = JobPilotTheme.colors
+    when (validityStatus.uppercase()) {
+        "VERIFIED" -> StatusPill(
+            text = "Verified",
+            containerColor = colors.emeraldTint,
+            contentColor = colors.emerald,
+            dotColor = colors.emerald,
+            modifier = modifier
+        )
+        "LIKELY_SCAM" -> StatusPill(
+            text = "Likely Scam",
+            containerColor = colors.dangerTint,
+            contentColor = colors.danger,
+            dotColor = colors.danger,
+            modifier = modifier
+        )
+        else -> StatusPill(
+            text = "Caution",
+            containerColor = colors.amberTint,
+            contentColor = colors.amber,
+            dotColor = colors.amber,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
 fun CompanyMonogram(
     company: String,
     modifier: Modifier = Modifier,

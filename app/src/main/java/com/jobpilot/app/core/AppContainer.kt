@@ -6,6 +6,7 @@ import com.jobpilot.app.automation.GeminiClient
 import com.jobpilot.app.automation.GmailAuthManager
 import com.jobpilot.app.automation.GmailSender
 import com.jobpilot.app.automation.KeywordBenchmarker
+import com.jobpilot.app.automation.ReferralFinder
 import com.jobpilot.app.automation.ResumeParser
 import com.jobpilot.app.automation.TailoringPipeline
 import com.jobpilot.app.data.db.JobPilotDatabase
@@ -91,6 +92,13 @@ class AppContainer(context: Context) {
         httpClient = httpClient,
         repository = repository,
         gmailAuthManager = gmailAuthManager,
+        json = json
+    )
+
+    val referralFinder: ReferralFinder = ReferralFinder(
+        httpClient = httpClient,
+        serperClient = serperClient,
+        keyVault = keyVault,
         json = json
     )
 }

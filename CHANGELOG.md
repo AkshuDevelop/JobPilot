@@ -2,6 +2,23 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.2.0] - 2026-12-22
+
+### Added
+- **Location + Nearby Cities Amalgamation (`LocationClusterHelper`)**: Replaced rigid `Remote only` / `NCR only` silos with `preferredLocations` (default: Bangalore, Delhi, Hyderabad, Mumbai, Pune), `includeRemote`, and `expandNearbyCities` metro cluster expansion (e.g. Delhi ↔ Gurgaon/Gurugram/Noida/Greater Noida/Faridabad/Ghaziabad/NCR, Bangalore ↔ Whitefield/Electronic City/Mysore, Mumbai ↔ Navi Mumbai/Thane/Pune, Hyderabad ↔ Secunderabad/HITEC City/Gachibowli, Chennai ↔ OMR/Coimbatore, Kolkata ↔ Salt Lake/New Town, Chandigarh ↔ Mohali/Panchkula).
+- **Local Scam/Validity Checker & Baseline Auto-Scorer (`JobValidityChecker`)**: Zero-API-key heuristic running automatically on every ingested job and on demand via **Score All** — flags unpaid/volunteer bait, registration fees, training bonds, WhatsApp/Telegram-only recruiters, MLM/commission-only offers, suspicious URL shorteners, and missing-company free-email posts; classifies jobs as `VERIFIED`, `CAUTION`, or `LIKELY_SCAM` with baseline match scores against your Master Resume and target roles.
+- **Saved Jobs & Validity Filter**: Added 3-segment `All` | `Saved (N)` | `Verified` pill bar and validity badges on `HomeScreen`.
+- **Wider Job Discovery**: Added free zero-key **Jobicy** and **RemoteOK** feeds alongside Remotive and Arbeitnow; expanded Serper Google dorks to include `linkedin.com/jobs`, `internshala.com`, `wellfound.com`, and `naukri.com` with nearby-city queries.
+- **Referral Finder (`ReferralFinder` & `ReferralFinderSheet`)**: Discovers contacts via LinkedIn Serper dorks, optional **Apollo.io** API key (`apolloApiKey` in `EncryptedSharedPreferences`), direct LinkedIn People Search fallback, or manual contact entry.
+- **One-Tap Smart Apply**: Auto-runs `ensureTailoredApplication(job)` when needed, with a 2-segment **`Fill Form`** | **`Send Email`** toggle inside `SmartApplySheet`.
+- **Selectable Gemini Models & Test Key**: Updated default model to **`gemini-3.5-flash-lite`** (fixing HTTP 404 on `gemini-2.5-flash`) with selectable chips (`gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`), custom model ID support, and a live **Test Gemini Key** check.
+- **Human-Sounding Outreach Prompts**: Updated Gemini email and referral draft prompts to write first-person, project-specific developer outreach without AI clichés or em dashes.
+- **Gmail OAuth Diagnostics & App Fallback (`EmailIntentHelper`)**: Displays the APK's live signing **SHA-1 fingerprint** with one-tap copy (to fix `DEVELOPER_ERROR 10`), clearer error messages for codes `10`/`12500`/`12501`/`7`, and an **Open in Gmail App** fallback button attaching the tailored PDF directly.
+
+### Changed
+- Bumped Room database version to `2` (adds `validityStatus` to `JobEntity`).
+- Updated default `targetRoles` to include AI/ML Intern, GenAI/LLM Intern, Data Science Intern, Android Developer, Software Engineer Intern, Backend Intern, and Full-Stack Developer.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

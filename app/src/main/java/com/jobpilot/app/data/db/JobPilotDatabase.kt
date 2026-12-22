@@ -14,7 +14,7 @@ import androidx.room.RoomDatabase
         ResumeProfileEntity::class,
         KeywordBenchmarkCacheEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class JobPilotDatabase : RoomDatabase() {

@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,16 +18,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
@@ -50,44 +53,61 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jobpilot.app.data.db.ResumeProfileEntity
 import com.jobpilot.app.data.model.AppearanceMode
 import com.jobpilot.app.data.model.DashboardStats
+import com.jobpilot.app.data.model.LocationClusterHelper
 import com.jobpilot.app.data.prefs.UserSettings
 import com.jobpilot.app.data.security.KeyVaultStatus
 import com.jobpilot.app.ui.components.ArchitecturalCard
+import com.jobpilot.app.ui.components.SecondaryPillButton
 import com.jobpilot.app.ui.components.SectionHeaderLabel
 import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
 import com.jobpilot.app.ui.theme.JobPilotTheme
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileScreen(
     resumeProfile: ResumeProfileEntity?,
     stats: DashboardStats,
     settings: UserSettings,
     keyVaultStatus: KeyVaultStatus,
+    appSigningSha1: String,
     isUploadingResume: Boolean,
     onAppearanceChange: (AppearanceMode) -> Unit,
-    onRemoteOnlyChange: (Boolean) -> Unit,
-    onNcrOnlyChange: (Boolean) -> Unit,
+    onPreferredLocationsChange: (String) -> Unit,
+    onIncludeRemoteChange: (Boolean) -> Unit,
+    onExpandNearbyChange: (Boolean) -> Unit,
     onAutoScanChange: (Boolean) -> Unit,
     onDailyCapChange: (Int) -> Unit,
     onTargetRolesChange: (String) -> Unit,
     onOpenApiKeys: () -> Unit,
     onUploadResume: () -> Unit,
     onConnectOrDisconnectGmail: () -> Unit,
+    onCopySha1Feedback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = JobPilotTheme.colors
+    val clipboard = LocalClipboardManager.current
+
     var rolesDraft by remember { mutableStateOf(settings.targetRoles) }
     LaunchedEffect(settings.targetRoles) {
         if (settings.targetRoles != rolesDraft) rolesDraft = settings.targetRoles
     }
+
+    var locationsDraft by remember { mutableStateOf(settings.preferredLocations) }
+    LaunchedEffect(settings.preferredLocations) {
+        if (settings.preferredLocations != locationsDraft) locationsDraft = settings.preferredLocations
+    }
+
+    val quickCities = listOf("Bangalore", "Delhi", "Hyderabad", "Mumbai", "Pune", "Chennai")
 
     LazyColumn(
         modifier = modifier
@@ -175,8 +195,8 @@ fun ProfileScreen(
                 ArchitecturalCard(contentPadding = 0.dp) {
                     EngineRow(
                         icon = Icons.Outlined.Key,
-                        title = "Gemini API Key",
-                        subtitle = if (keyVaultStatus.hasGeminiKey) "Stored in Encrypted Vault" else "Required for scoring & tailoring",
+                        title = "Gemini API Key & Model",
+                        subtitle = if (keyVaultStatus.hasGeminiKey) settings.geminiModel else "Required for tailoring & chat",
                         badge = if (keyVaultStatus.hasGeminiKey) "Active" else "Add",
                         badgeActive = keyVaultStatus.hasGeminiKey,
                         onClick = onOpenApiKeys
@@ -185,9 +205,18 @@ fun ProfileScreen(
                     EngineRow(
                         icon = Icons.Outlined.Search,
                         title = "Serper API Key",
-                        subtitle = if (keyVaultStatus.hasSerperKey) "Google dorks & benchmarks on" else "Optional — enables hidden-job dorks",
+                        subtitle = if (keyVaultStatus.hasSerperKey) "Google dorks & LinkedIn finder on" else "Optional — enables hidden-job dorks",
                         badge = if (keyVaultStatus.hasSerperKey) "Active" else "Add",
                         badgeActive = keyVaultStatus.hasSerperKey,
+                        onClick = onOpenApiKeys
+                    )
+                    HorizontalDivider(color = colors.borderHairline, thickness = 0.75.dp)
+                    EngineRow(
+                        icon = Icons.Outlined.PersonSearch,
+                        title = "Apollo.io API Key",
+                        subtitle = if (keyVaultStatus.hasApolloKey) "Referral contact lookup enabled" else "Optional — finds referrer emails",
+                        badge = if (keyVaultStatus.hasApolloKey) "Active" else "Add",
+                        badgeActive = keyVaultStatus.hasApolloKey,
                         onClick = onOpenApiKeys
                     )
                     HorizontalDivider(color = colors.borderHairline, thickness = 0.75.dp)
@@ -210,12 +239,45 @@ fun ProfileScreen(
                         subtitle = if (keyVaultStatus.gmailConnected) {
                             keyVaultStatus.gmailEmail.ifBlank { "Connected" }
                         } else {
-                            "Send-only permission — never reads inbox"
+                            "Send-only permission — or use Gmail App fallback"
                         },
                         badge = if (keyVaultStatus.gmailConnected) "Disconnect" else "Connect",
                         badgeActive = keyVaultStatus.gmailConnected,
                         onClick = onConnectOrDisconnectGmail
                     )
+                }
+
+                // Live APK SHA-1 fingerprint card for fixing DEVELOPER_ERROR 10
+                ArchitecturalCard(contentPadding = 14.dp) {
+                    Text(
+                        text = "ANDROID OAUTH SHA-1 FINGERPRINT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = appSigningSha1.ifBlank { "Unavailable on this build" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textPrimary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "To fix DEVELOPER_ERROR 10: 1) Enable Gmail API in Google Cloud Console. 2) Create an Android OAuth Client for com.jobpilot.app with the SHA-1 below. 3) Add your email as a Test User.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                    if (appSigningSha1.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        SecondaryPillButton(
+                            text = "Copy SHA-1",
+                            leadingIcon = Icons.Outlined.ContentCopy,
+                            onClick = {
+                                clipboard.setText(AnnotatedString(appSigningSha1))
+                                onCopySha1Feedback()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
@@ -224,21 +286,107 @@ fun ProfileScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeaderLabel("Job Preferences")
                 ArchitecturalCard(contentPadding = 16.dp) {
+                    Text(
+                        text = "Preferred locations",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.tile)
+                            .border(0.75.dp, colors.borderHairline, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        if (locationsDraft.isEmpty()) {
+                            Text(
+                                text = "Bangalore, Delhi, Hyderabad, Mumbai, Pune",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textMuted
+                            )
+                        }
+                        BasicTextField(
+                            value = locationsDraft,
+                            onValueChange = {
+                                locationsDraft = it
+                                onPreferredLocationsChange(it)
+                            },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                            cursorBrush = SolidColor(colors.textPrimary),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        quickCities.forEach { city ->
+                            val active = locationsDraft.contains(city, ignoreCase = true)
+                            StatusPill(
+                                text = if (active) city else "+ $city",
+                                containerColor = if (active) colors.cta else colors.tile,
+                                contentColor = if (active) colors.ctaText else colors.textPrimary,
+                                modifier = Modifier.clickable {
+                                    val list = LocationClusterHelper.parseLocationList(locationsDraft).toMutableList()
+                                    val idx = list.indexOfFirst { it.equals(city, ignoreCase = true) }
+                                    if (idx >= 0) list.removeAt(idx) else list.add(city)
+                                    val updated = list.joinToString(", ")
+                                    locationsDraft = updated
+                                    onPreferredLocationsChange(updated)
+                                }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = colors.borderHairline,
+                        thickness = 0.75.dp,
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
                     ToggleRow(
-                        title = "Remote roles only",
-                        checked = settings.remoteOnly,
-                        onCheckedChange = onRemoteOnlyChange
+                        title = "Include Remote roles",
+                        checked = settings.includeRemote,
+                        onCheckedChange = onIncludeRemoteChange
                     )
                     HorizontalDivider(
                         color = colors.borderHairline,
                         thickness = 0.75.dp,
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
-                    ToggleRow(
-                        title = "Delhi NCR only",
-                        checked = settings.ncrOnly,
-                        onCheckedChange = onNcrOnlyChange
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Expand nearby cities",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                            val hint = remember(locationsDraft) { LocationClusterHelper.formatExpandedHint(locationsDraft) }
+                            if (hint.isNotBlank()) {
+                                Text(
+                                    text = hint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = settings.expandNearbyCities,
+                            onCheckedChange = onExpandNearbyChange,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colors.ctaText,
+                                checkedTrackColor = colors.cta,
+                                uncheckedThumbColor = colors.textMuted,
+                                uncheckedTrackColor = colors.tile
+                            )
+                        )
+                    }
                     HorizontalDivider(
                         color = colors.borderHairline,
                         thickness = 0.75.dp,
@@ -309,7 +457,7 @@ fun ProfileScreen(
                     ) {
                         if (rolesDraft.isEmpty()) {
                             Text(
-                                text = "Android Developer, Software Engineer Intern...",
+                                text = "AI ML Intern, GenAI LLM Intern, Android Developer, SDE Intern, Backend, Full-Stack",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textMuted
                             )
@@ -354,7 +502,6 @@ private fun IdentityGlassCard(
             )
             .border(0.75.dp, colors.borderStrong, shape)
     ) {
-        // Subtle architectural skyline canvas
         val barColor = if (colors.isDark) Color(0x14FAF8F4) else Color(0x0D181817)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val heights = listOf(0.32f, 0.56f, 0.42f, 0.72f, 0.50f, 0.80f, 0.44f, 0.62f, 0.36f)

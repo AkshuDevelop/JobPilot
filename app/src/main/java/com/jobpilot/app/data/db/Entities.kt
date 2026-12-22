@@ -35,6 +35,7 @@ data class JobEntity(
     val isSaved: Boolean = false,
     val hasRedFlags: Boolean = false,
     val redFlagsJson: String = "[]",
+    val validityStatus: String = "CAUTION",
     val contactEmail: String = "",
     val contactName: String = "",
     val createdAt: Long = System.currentTimeMillis(),

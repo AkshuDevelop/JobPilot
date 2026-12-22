@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.jobpilot.app.automation.EmailIntentHelper
 import com.jobpilot.app.core.AppContainer
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.db.ReferralEntity
@@ -47,6 +49,7 @@ import com.jobpilot.app.ui.sheets.ApiKeysSheet
 import com.jobpilot.app.ui.sheets.ChatHistorySheet
 import com.jobpilot.app.ui.sheets.FilterSheet
 import com.jobpilot.app.ui.sheets.PastePostSheet
+import com.jobpilot.app.ui.sheets.ReferralFinderSheet
 import com.jobpilot.app.ui.sheets.ReferralReviewSheet
 import com.jobpilot.app.ui.sheets.SmartApplySheet
 import com.jobpilot.app.ui.sheets.TailoredPdfSheet
@@ -76,8 +79,18 @@ fun JobPilotApp(container: AppContainer) {
         )
     )
 
+    // Keep GeminiClient active model synchronized with DataStore preference
+    LaunchedEffect(settings.geminiModel) {
+        container.geminiClient.setModel(settings.geminiModel)
+    }
+
+    val appSigningSha1 = remember {
+        runCatching { container.gmailAuthManager.getAppSigningSha1() }.getOrDefault("")
+    }
+
     var selectedTab by remember { mutableStateOf(AppTab.HOME) }
     var isScanning by remember { mutableStateOf(false) }
+    var isRescoring by remember { mutableStateOf(false) }
     var isSendingChat by remember { mutableStateOf(false) }
     var isParsingPost by remember { mutableStateOf(false) }
     var isUploadingResume by remember { mutableStateOf(false) }
@@ -90,7 +103,8 @@ fun JobPilotApp(container: AppContainer) {
     var showFilterSheet by remember { mutableStateOf(false) }
     var showChatHistorySheet by remember { mutableStateOf(false) }
     var previewItem by remember { mutableStateOf<JobWithApplication?>(null) }
-    var smartApplyJob by remember { mutableStateOf<JobEntity?>(null) }
+    var smartApplyItem by remember { mutableStateOf<JobWithApplication?>(null) }
+    var referralFinderJob by remember { mutableStateOf<JobEntity?>(null) }
     var reviewReferral by remember { mutableStateOf<ReferralEntity?>(null) }
 
     val showToast: (String) -> Unit = { msg ->
@@ -118,7 +132,8 @@ fun JobPilotApp(container: AppContainer) {
                 container.resumeParser.importMasterResume(uri, fileName)
                     .onSuccess { profile ->
                         container.repository.saveResumeProfile(profile)
-                        showToast("Master resume cached (${profile.sourceFileName})")
+                        val rescored = container.repository.rescoreAllJobsLocally()
+                        showToast("Master resume cached · rescored $rescored role(s)")
                     }
                     .onFailure { err ->
                         showToast(err.message ?: "Failed to read resume PDF")
@@ -163,6 +178,7 @@ fun JobPilotApp(container: AppContainer) {
                 container.gmailSender.sendApplicationEmail(app)
                     .onSuccess {
                         previewItem = null
+                        smartApplyItem = null
                         showToast("Application sent via Gmail")
                     }
                     .onFailure { err ->
@@ -192,6 +208,7 @@ fun JobPilotApp(container: AppContainer) {
                         keyVaultStatus = keyVaultStatus,
                         chatCount = chatMessages.size,
                         isScanning = isScanning,
+                        isRescoring = isRescoring,
                         isSendingChat = isSendingChat,
                         tailoringJobId = tailoringJobId,
                         onScanSources = {
@@ -206,6 +223,21 @@ fun JobPilotApp(container: AppContainer) {
                                             showToast(err.message ?: "Scan failed")
                                         }
                                     isScanning = false
+                                }
+                            }
+                        },
+                        onScoreAllJobs = {
+                            if (!isRescoring) {
+                                isRescoring = true
+                                scope.launch {
+                                    runCatching { container.repository.rescoreAllJobsLocally() }
+                                        .onSuccess { count ->
+                                            showToast("Scored & checked $count role(s)")
+                                        }
+                                        .onFailure { err ->
+                                            showToast(err.message ?: "Scoring failed")
+                                        }
+                                    isRescoring = false
                                 }
                             }
                         },
@@ -233,21 +265,22 @@ fun JobPilotApp(container: AppContainer) {
                                 }
                             }
                         },
-                        onTailorJob = { item -> startTailoring(item.job) },
                         onSmartApplyJob = { item ->
-                            smartApplyJob = item.job
-                            if (item.application != null && item.application.stage == JobStage.READY.name) {
+                            smartApplyItem = item
+                            if (item.application?.stage == JobStage.READY.name) {
                                 scope.launch {
                                     container.repository.updateApplicationStage(item.job.id, JobStage.PROGRESS)
                                 }
                             }
                         },
+                        onFindReferral = { item ->
+                            referralFinderJob = item.job
+                        },
                         onToggleSaveJob = { item ->
                             scope.launch {
                                 container.repository.toggleJobSaved(item.job.id)
                             }
-                        },
-                        onPreviewTailored = { item -> previewItem = item }
+                        }
                     )
 
                     AppTab.APPLICATIONS -> ApplicationsScreen(
@@ -257,7 +290,7 @@ fun JobPilotApp(container: AppContainer) {
                         onPreviewPdf = { item -> previewItem = item },
                         onSendEmail = sendApplication,
                         onOpenSmartApply = { item ->
-                            smartApplyJob = item.job
+                            smartApplyItem = item
                             if (item.application?.stage == JobStage.READY.name) {
                                 scope.launch {
                                     container.repository.updateApplicationStage(item.job.id, JobStage.PROGRESS)
@@ -284,15 +317,19 @@ fun JobPilotApp(container: AppContainer) {
                         stats = stats,
                         settings = settings,
                         keyVaultStatus = keyVaultStatus,
+                        appSigningSha1 = appSigningSha1,
                         isUploadingResume = isUploadingResume,
                         onAppearanceChange = { mode ->
                             scope.launch { container.preferences.setAppearanceMode(mode) }
                         },
-                        onRemoteOnlyChange = { enabled ->
-                            scope.launch { container.preferences.setRemoteOnly(enabled) }
+                        onPreferredLocationsChange = { locations ->
+                            scope.launch { container.preferences.setPreferredLocations(locations) }
                         },
-                        onNcrOnlyChange = { enabled ->
-                            scope.launch { container.preferences.setNcrOnly(enabled) }
+                        onIncludeRemoteChange = { enabled ->
+                            scope.launch { container.preferences.setIncludeRemote(enabled) }
+                        },
+                        onExpandNearbyChange = { enabled ->
+                            scope.launch { container.preferences.setExpandNearbyCities(enabled) }
                         },
                         onAutoScanChange = { enabled ->
                             scope.launch {
@@ -317,6 +354,9 @@ fun JobPilotApp(container: AppContainer) {
                             } else {
                                 gmailSignInLauncher.launch(container.gmailAuthManager.getSignInIntent())
                             }
+                        },
+                        onCopySha1Feedback = {
+                            showToast("SHA-1 fingerprint copied")
                         }
                     )
                 }
@@ -347,15 +387,21 @@ fun JobPilotApp(container: AppContainer) {
                 onSendViaGmail = { sendApplication(item) },
                 onOpenSmartApply = {
                     previewItem = null
-                    smartApplyJob = item.job
+                    smartApplyItem = item
                 }
             )
         }
 
-        smartApplyJob?.let { job ->
+        smartApplyItem?.let { item ->
+            val job = item.job
             SmartApplySheet(
                 job = job,
-                onDismiss = { smartApplyJob = null },
+                existingApplication = item.application,
+                isSendingEmail = sendingApplicationId == item.application?.id,
+                onDismiss = { smartApplyItem = null },
+                onEnsureTailored = { targetJob ->
+                    container.tailoringPipeline.ensureTailoredApplication(targetJob)
+                },
                 onBuildAutofill = { fields ->
                     val profile = container.repository.getParsedResumeProfile()
                     if (profile == null) {
@@ -368,7 +414,67 @@ fun JobPilotApp(container: AppContainer) {
                         )
                     }
                 },
+                onSendViaGmailApi = { updatedApp ->
+                    sendingApplicationId = updatedApp.id
+                    scope.launch {
+                        container.repository.upsertApplication(updatedApp)
+                        container.gmailSender.sendApplicationEmail(updatedApp)
+                            .onSuccess {
+                                smartApplyItem = null
+                                showToast("Application sent via Gmail API")
+                            }
+                            .onFailure { err ->
+                                showToast(err.message ?: "Failed to send email")
+                            }
+                        sendingApplicationId = null
+                    }
+                },
+                onOpenInGmailApp = { to, subject, body, pdfFile ->
+                    EmailIntentHelper.openInEmailApp(context, to, subject, body, pdfFile)
+                        .onFailure { err -> showToast(err.message ?: "No email app found") }
+                },
                 onStatusMessage = showToast
+            )
+        }
+
+        referralFinderJob?.let { job ->
+            ReferralFinderSheet(
+                job = job,
+                onDismiss = { referralFinderJob = null },
+                onSearch = { company, roleHint ->
+                    container.referralFinder.findContacts(company, roleHint)
+                },
+                onSelectCandidate = { candidate ->
+                    referralFinderJob = null
+                    scope.launch {
+                        val profile = container.repository.getParsedResumeProfile()
+                        val topProject = profile?.projects?.firstOrNull()?.title.orEmpty()
+                        val projectLine = if (topProject.isNotBlank()) {
+                            "I recently built $topProject and it lines up closely with what your team is working on."
+                        } else {
+                            "My background lines up closely with what your team is building."
+                        }
+                        val firstName = candidate.name.trim().substringBefore(" ").ifBlank { "there" }
+                        val senderName = profile?.fullName?.ifBlank { "Best" } ?: "Best"
+                        val draftSubject = "Quick question about ${job.title} at ${candidate.company.ifBlank { job.company }}"
+                        val draftBody = "Hi $firstName,\n\nI saw the ${job.title} opening at ${candidate.company.ifBlank { job.company }} and wanted to reach out directly. $projectLine\n\nWould you be open to a quick chat or pointing me in the right direction for a referral? Happy to share my tailored 1-page resume.\n\nThanks,\n$senderName"
+
+                        val newRef = ReferralEntity(
+                            jobId = job.id,
+                            personName = candidate.name,
+                            company = candidate.company.ifBlank { job.company },
+                            role = job.title,
+                            contactEmail = candidate.email,
+                            linkedInUrl = candidate.linkedInUrl,
+                            draftSubject = draftSubject,
+                            draftMessage = draftBody,
+                            status = ReferralStatus.PENDING.name,
+                            createdAt = System.currentTimeMillis()
+                        )
+                        val id = container.repository.upsertReferral(newRef)
+                        reviewReferral = newRef.copy(id = id)
+                    }
+                }
             )
         }
 
@@ -403,6 +509,15 @@ fun JobPilotApp(container: AppContainer) {
                         sendingReferralId = null
                     }
                 },
+                onOpenInGmailApp = { subject, message ->
+                    EmailIntentHelper.openInEmailApp(
+                        context = context,
+                        to = referral.contactEmail,
+                        subject = subject,
+                        body = message,
+                        pdfFile = null
+                    ).onFailure { err -> showToast(err.message ?: "No email app found") }
+                },
                 onDismissReferral = {
                     scope.launch {
                         container.repository.dismissReferral(referral.id)
@@ -416,16 +531,33 @@ fun JobPilotApp(container: AppContainer) {
         if (showApiKeysSheet) {
             ApiKeysSheet(
                 keyVaultStatus = keyVaultStatus,
+                currentGeminiModel = settings.geminiModel,
                 onDismiss = { showApiKeysSheet = false },
-                onSaveKeys = { geminiKey, serperKey ->
+                onSaveKeys = { geminiKey, serperKey, apolloKey, geminiModel ->
                     if (geminiKey.isNotBlank()) container.keyVault.geminiApiKey = geminiKey
                     if (serperKey.isNotBlank()) container.keyVault.serperApiKey = serperKey
+                    if (apolloKey.isNotBlank()) container.keyVault.apolloApiKey = apolloKey
+                    container.geminiClient.setModel(geminiModel)
+                    scope.launch { container.preferences.setGeminiModel(geminiModel) }
                     showApiKeysSheet = false
-                    showToast("API keys saved securely")
+                    showToast("Keys & model ($geminiModel) saved")
+                },
+                onTestGeminiKey = { keyOverride, model ->
+                    val previousKey = container.keyVault.geminiApiKey
+                    val previousModel = container.geminiClient.activeModel
+                    try {
+                        if (keyOverride.isNotBlank()) container.keyVault.geminiApiKey = keyOverride
+                        container.geminiClient.setModel(model)
+                        container.geminiClient.testConnection()
+                    } finally {
+                        if (keyOverride.isNotBlank()) container.keyVault.geminiApiKey = previousKey
+                        container.geminiClient.setModel(previousModel)
+                    }
                 },
                 onClearKeys = {
                     container.keyVault.geminiApiKey = ""
                     container.keyVault.serperApiKey = ""
+                    container.keyVault.apolloApiKey = ""
                     showApiKeysSheet = false
                     showToast("API keys cleared")
                 }
@@ -460,10 +592,11 @@ fun JobPilotApp(container: AppContainer) {
             FilterSheet(
                 settings = settings,
                 onDismiss = { showFilterSheet = false },
-                onApply = { remoteOnly, ncrOnly, minScore ->
+                onApply = { preferredLocations, includeRemote, expandNearby, minScore ->
                     scope.launch {
-                        container.preferences.setRemoteOnly(remoteOnly)
-                        container.preferences.setNcrOnly(ncrOnly)
+                        container.preferences.setPreferredLocations(preferredLocations)
+                        container.preferences.setIncludeRemote(includeRemote)
+                        container.preferences.setExpandNearbyCities(expandNearby)
                         container.preferences.setMinMatchScore(minScore)
                         showFilterSheet = false
                     }

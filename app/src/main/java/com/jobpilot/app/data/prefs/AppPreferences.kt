@@ -22,8 +22,10 @@ private val Context.jobPilotDataStore: DataStore<Preferences> by preferencesData
 
 data class UserSettings(
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
-    val remoteOnly: Boolean = false,
-    val ncrOnly: Boolean = false,
+    val preferredLocations: String = DEFAULT_PREFERRED_LOCATIONS,
+    val includeRemote: Boolean = true,
+    val expandNearbyCities: Boolean = true,
+    val geminiModel: String = DEFAULT_GEMINI_MODEL,
     val dailyEmailCap: Int = DEFAULT_DAILY_EMAIL_CAP,
     val emailsSentToday: Int = 0,
     val lastEmailResetDay: String = currentDayString(),
@@ -33,7 +35,10 @@ data class UserSettings(
 ) {
     companion object {
         const val DEFAULT_DAILY_EMAIL_CAP = 25
-        const val DEFAULT_TARGET_ROLES = "Android Developer, Software Engineer Intern, AI ML Intern"
+        const val DEFAULT_PREFERRED_LOCATIONS = "Bangalore, Delhi, Hyderabad, Mumbai, Pune"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_TARGET_ROLES =
+            "AI ML Intern, GenAI LLM Intern, Data Science Intern, Android Developer, Software Engineer Intern, Backend Intern, Full-Stack Developer"
         const val DEFAULT_MIN_MATCH_SCORE = 60
 
         fun currentDayString(): String = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
@@ -62,8 +67,12 @@ class AppPreferences(private val context: Context) {
 
             UserSettings(
                 appearanceMode = AppearanceMode.fromString(prefs[KEY_APPEARANCE_MODE]),
-                remoteOnly = prefs[KEY_REMOTE_ONLY] ?: false,
-                ncrOnly = prefs[KEY_NCR_ONLY] ?: false,
+                preferredLocations = prefs[KEY_PREFERRED_LOCATIONS]?.takeIf { it.isNotBlank() }
+                    ?: UserSettings.DEFAULT_PREFERRED_LOCATIONS,
+                includeRemote = prefs[KEY_INCLUDE_REMOTE] ?: true,
+                expandNearbyCities = prefs[KEY_EXPAND_NEARBY_CITIES] ?: true,
+                geminiModel = prefs[KEY_GEMINI_MODEL]?.takeIf { it.isNotBlank() }
+                    ?: UserSettings.DEFAULT_GEMINI_MODEL,
                 dailyEmailCap = (prefs[KEY_DAILY_EMAIL_CAP] ?: UserSettings.DEFAULT_DAILY_EMAIL_CAP).coerceIn(1, 200),
                 emailsSentToday = sentToday.coerceAtLeast(0),
                 lastEmailResetDay = today,
@@ -80,12 +89,22 @@ class AppPreferences(private val context: Context) {
         dataStore.edit { it[KEY_APPEARANCE_MODE] = mode.name }
     }
 
-    suspend fun setRemoteOnly(enabled: Boolean) {
-        dataStore.edit { it[KEY_REMOTE_ONLY] = enabled }
+    suspend fun setPreferredLocations(locations: String) {
+        dataStore.edit { it[KEY_PREFERRED_LOCATIONS] = locations.trim() }
     }
 
-    suspend fun setNcrOnly(enabled: Boolean) {
-        dataStore.edit { it[KEY_NCR_ONLY] = enabled }
+    suspend fun setIncludeRemote(enabled: Boolean) {
+        dataStore.edit { it[KEY_INCLUDE_REMOTE] = enabled }
+    }
+
+    suspend fun setExpandNearbyCities(enabled: Boolean) {
+        dataStore.edit { it[KEY_EXPAND_NEARBY_CITIES] = enabled }
+    }
+
+    suspend fun setGeminiModel(model: String) {
+        dataStore.edit {
+            it[KEY_GEMINI_MODEL] = model.trim().ifBlank { UserSettings.DEFAULT_GEMINI_MODEL }
+        }
     }
 
     suspend fun setDailyEmailCap(cap: Int) {
@@ -133,8 +152,10 @@ class AppPreferences(private val context: Context) {
 
     companion object {
         private val KEY_APPEARANCE_MODE = stringPreferencesKey("appearance_mode")
-        private val KEY_REMOTE_ONLY = booleanPreferencesKey("remote_only")
-        private val KEY_NCR_ONLY = booleanPreferencesKey("ncr_only")
+        private val KEY_PREFERRED_LOCATIONS = stringPreferencesKey("preferred_locations")
+        private val KEY_INCLUDE_REMOTE = booleanPreferencesKey("include_remote")
+        private val KEY_EXPAND_NEARBY_CITIES = booleanPreferencesKey("expand_nearby_cities")
+        private val KEY_GEMINI_MODEL = stringPreferencesKey("gemini_model")
         private val KEY_DAILY_EMAIL_CAP = intPreferencesKey("daily_email_cap")
         private val KEY_EMAILS_SENT_TODAY = intPreferencesKey("emails_sent_today")
         private val KEY_LAST_EMAIL_RESET_DAY = stringPreferencesKey("last_email_reset_day")
