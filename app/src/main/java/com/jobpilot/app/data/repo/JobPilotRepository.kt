@@ -11,10 +11,13 @@ import com.jobpilot.app.data.db.ResumeProfileEntity
 import com.jobpilot.app.data.model.ApplicantProfile
 import com.jobpilot.app.data.model.DashboardStats
 import com.jobpilot.app.data.model.DiscoveredJob
+import com.jobpilot.app.data.model.FilterCatalog
 import com.jobpilot.app.data.model.JobStage
 import com.jobpilot.app.data.model.JobValidityChecker
 import com.jobpilot.app.data.model.JobWithApplication
 import com.jobpilot.app.data.model.LocationClusterHelper
+import com.jobpilot.app.data.model.PortalCrawlReport
+import com.jobpilot.app.data.model.PortalType
 import com.jobpilot.app.data.model.ReferralStatus
 import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.data.model.ScanSummary
@@ -69,6 +72,18 @@ class JobPilotRepository(
      */
     @Volatile
     var onQualifyingJobsDiscovered: ((List<JobEntity>) -> Unit)? = null
+
+    /**
+     * Optional authenticated WebView portal crawler wired in AppContainer.
+     */
+    @Volatile
+    var portalCrawlRunner: (suspend (List<PortalType>, UserSettings, Set<String>) -> PortalCrawlReport)? = null
+
+    /**
+     * Optional WebView rendered JD fallback for JS-shell-only job pages.
+     */
+    @Volatile
+    var renderedJdFetcher: (suspend (String) -> String?)? = null
 
     private val jdPageFetcher: JdPageFetcher by lazy {
         JdPageFetcher(okhttp3.OkHttpClient())
@@ -281,7 +296,34 @@ class JobPilotRepository(
         )
     }
 
+    suspend fun purgeInvalidSearchJobs(): Int = withContext(Dispatchers.IO) {
+        val currentSettings = preferences.getSettingsSnapshot()
+        val preferredLocs = LocationClusterHelper.parseLocationList(currentSettings.preferredLocations)
+        val allJobs = jobDao.getAllJobs()
+        var purged = 0
+        for (job in allJobs) {
+            val validUrl = JobUrlFilter.isIndividualJobUrl(job.url, job.title)
+            val gatePassed = JobValidityChecker.passesDeterministicGate(
+                title = job.title,
+                location = job.location,
+                description = job.description,
+                userCountry = currentSettings.country,
+                preferredLocations = preferredLocs,
+                includeRemote = currentSettings.includeRemote,
+                selectedSeniorities = currentSettings.selectedSeniorities,
+                selectedJobTypes = currentSettings.selectedJobTypes
+            ).passed
+            if (!validUrl || !gatePassed) {
+                jobDao.deleteById(job.id)
+                purged++
+            }
+        }
+        purged
+    }
+
     suspend fun scanAllSources(): ScanSummary = withContext(Dispatchers.IO) {
+        runCatching { purgeInvalidSearchJobs() }
+
         val currentSettings = preferences.getSettingsSnapshot()
         val targetRoles = parseRoles(currentSettings.targetRoles)
         val resume = resumeProfileDao.getProfile()
@@ -300,8 +342,9 @@ class JobPilotRepository(
         val collected = mutableListOf<DiscoveredJob>()
         val succeeded = mutableListOf<String>()
         val errors = mutableListOf<String>()
+        val portalsNeedingLogin = mutableListOf<String>()
 
-        // Free public JSON job feeds + concurrent ATS boards + Bing RSS + DuckDuckGo
+        // 1. Free public JSON job feeds + concurrent ATS boards + Bing RSS + DuckDuckGo
         runCatching {
             feedScanner.scanFreeFeeds(
                 targetRoles = targetRoles,
@@ -322,7 +365,26 @@ class JobPilotRepository(
             errors.add("Public Feeds: ${err.message ?: "failed"}")
         }
 
-        // BYO Serper Google dorks (optional — skipped silently if no key set or disabled)
+        // 2. Authenticated WebView Portal Crawler for enabled portals
+        val crawler = portalCrawlRunner
+        if (crawler != null) {
+            val enabledPortals = FilterCatalog.ALL_SOURCES
+                .filter { it.portalType != null && it.id in currentSettings.enabledSources }
+                .mapNotNull { it.portalType }
+            if (enabledPortals.isNotEmpty()) {
+                runCatching {
+                    crawler.invoke(enabledPortals, currentSettings, resumeKeywords)
+                }.onSuccess { report ->
+                    collected.addAll(report.jobs)
+                    portalsNeedingLogin.addAll(report.portalsNeedingLogin)
+                    if (report.jobs.isNotEmpty()) succeeded.add("Authenticated Portals")
+                }.onFailure { err ->
+                    errors.add("Portals: ${err.message ?: "crawl failed"}")
+                }
+            }
+        }
+
+        // 3. BYO Serper Google dorks (optional — skipped silently if no key set or disabled)
         val serperKey = keyVault.serperApiKey
         if (serperKey.isNotBlank() && "Serper Dorks" in currentSettings.enabledSources) {
             val queries = serperClient.buildHiddenJobDorkQueries(
@@ -353,11 +415,18 @@ class JobPilotRepository(
             if (job.url.isNotBlank() && job.description.length < 400) {
                 val cookies = runCatching { CookieManager.getInstance().getCookie(job.url).orEmpty() }.getOrDefault("")
                 val details = jdPageFetcher.fetchFullJobPage(job.url, cookies)
-                if (details != null && !details.isJsShellOnly && details.fullDescription.length > job.description.length) {
+                val fullText = when {
+                    details != null && !details.isJsShellOnly && details.fullDescription.length > job.description.length ->
+                        details.fullDescription
+                    details == null || details.isJsShellOnly ->
+                        renderedJdFetcher?.invoke(job.url)?.takeIf { it.length > job.description.length }
+                    else -> null
+                }
+                if (fullText != null) {
                     val updated = job.copy(
-                        description = details.fullDescription,
-                        location = job.location.ifBlank { details.location },
-                        contactEmail = job.contactEmail.ifBlank { details.contactEmails.firstOrNull().orEmpty() },
+                        description = fullText,
+                        location = job.location.ifBlank { details?.location.orEmpty() },
+                        contactEmail = job.contactEmail.ifBlank { details?.contactEmails?.firstOrNull().orEmpty() },
                         updatedAt = System.currentTimeMillis()
                     )
                     jobDao.update(updated)
@@ -379,7 +448,8 @@ class JobPilotRepository(
             duplicateCount = (collected.size - insertedJobs.size).coerceAtLeast(0),
             sourcesSucceeded = succeeded,
             errors = errors,
-            insertedJobIds = insertedJobs.map { it.id }
+            insertedJobIds = insertedJobs.map { it.id },
+            portalsNeedingLogin = portalsNeedingLogin.distinct()
         )
     }
 

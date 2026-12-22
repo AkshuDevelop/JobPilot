@@ -8,10 +8,10 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.3.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
 [![minSdk](https://img.shields.io/badge/Android-API_26%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
-[![Release](https://img.shields.io/badge/Release-v0.9.0-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/AkshuDevelop/JobPilot/releases/tag/v0.9.0)
+[![Release](https://img.shields.io/badge/Release-v0.10.0-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/AkshuDevelop/JobPilot/releases/tag/v0.10.0)
 [![License](https://img.shields.io/badge/License-Open_Source-181817?style=for-the-badge)](LICENSE)
 
-[**Download JobPilot v0.9.0 APK**](https://github.com/AkshuDevelop/JobPilot/releases/latest) · [Changelog](CHANGELOG.md) · [Report Issue](https://github.com/AkshuDevelop/JobPilot/issues)
+[**Download JobPilot v0.10.0 APK**](https://github.com/AkshuDevelop/JobPilot/releases/latest) · [Changelog](CHANGELOG.md) · [Report Issue](https://github.com/AkshuDevelop/JobPilot/issues)
 
 </div>
 
@@ -24,9 +24,9 @@
 | **4-Tab Native UI** | **Home** (discovery feed, quick-paste, saved/verified pills), **Apps** (`Ready [N]` / `In Progress [N]` / `Sent [N]` pipeline with count bubbles), **Referrals** (3-tier contact finder + LinkedIn DM flow), and **Profile** (NVIDIA NIM + Gemini keys, Connected Portals, live SHA-1, locations). |
 | **NVIDIA NIM + Gemini Router** | Primary provider toggle (**NVIDIA NIM** default `nvidia/llama-3.3-nemotron-super-49b-v1.5` \| **Google Gemini** `gemini-3.5-flash-lite`) with searchable live model picker, encrypted keys, and automatic cross-provider fallback on error or rate limit. |
 | **Immutable Entity Lock** | `ResumeEntityLock` locks identity, education, project titles/links/stacks, and experience companies/dates verbatim; auto-corrects proper-noun typos (`PeerLing` → `PeerLink`); and strips unevidenced skills not backed by rendered bullets. |
-| **Connected Portals** | In-app WebView login (`PortalLoginSheet`) with persistent cookies for **LinkedIn, Internshala, Naukri, Wellfound, Instahyre, and Unstop** — auto-detects session cookies and passes them to JD fetching and Smart Apply. |
+| **Connected Portals & Logins** | Dedicated full-screen hub (`PortalLoginsScreen`) with persistent WebView cookies & real `PortalCookieHelper` verification (`Signed in` / `Session expired` / `Not signed in`) for all 7 portals: **LinkedIn, Naukri, Internshala, Wellfound, Instahyre, Unstop, and Indeed** — plus **`Sign in to all portals`** guided flow and offscreen `PortalCrawler`. |
 | **Universal Smart Apply** | Persistent cookies, automatic tailored PDF attachment via `onShowFileChooser`, structured field schema scanning, React/Vue/Angular native setter autofill, non-submit **`Next Step`** navigation, and pre-populated **Send Email** drafts. |
-| **Individual Listings & Full JDs** | `JobUrlFilter` rejects search/directory/aggregator URLs and `"167 jobs in ..."` titles; `JdPageFetcher` (Jsoup) fetches full JDs, verbatim recruiter emails, and required years of experience. |
+| **Strict Leaf-URL Firewall & Purge** | `JobUrlFilter` uses a positive single-job leaf-URL whitelist (default **REJECT**), blocks aggregator/directory pages (`"jobs in"`, `"Top 10"`, `"167 jobs"`), `purgeInvalidSearchJobs()` clears stale invalid rows on scan, and `JdPageFetcher` + WebView fallback hydrate full JDs. |
 | **Geo + Seniority Gates** | Hard-rejects foreign-only remote roles (US/EU/UK/Canada/LATAM/EMEA) for India users and `Senior`/`Staff`/`Lead`/`3+ yrs` roles when targeting `Student / Intern` or `Fresher (0–1 yr)`. |
 | **Redesigned Multi-Facet Filters** | Country selector, Preferred Cities, separate multi-select **Job Type** & **Seniority**, searchable 19-domain catalog with **`+ Add custom domain`**, and honest **Sources** badges (`Connected` / `Sign in` / `Active`). |
 | **3-Tier Referral Finder** | Live hiring/referral post search, verbatim JD email extraction, and 1-tap **Find Referrers on LinkedIn** with auto-copied human DM drafts (zero hallucinated emails). |

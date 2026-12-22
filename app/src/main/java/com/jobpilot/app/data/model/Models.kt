@@ -124,6 +124,12 @@ enum class PortalType(
         loginUrl = "https://unstop.com/auth/login",
         cookieDomains = listOf("https://unstop.com"),
         authCookieNames = listOf("auth_token", "unstop_session", "laravel_session")
+    ),
+    INDEED(
+        label = "Indeed",
+        loginUrl = "https://secure.indeed.com/auth",
+        cookieDomains = listOf("https://in.indeed.com", "https://www.indeed.com", "https://indeed.com"),
+        authCookieNames = listOf("PPID", "CTK", "INDEED_CSRF_TOKEN", "SOCK")
     );
 
     companion object {
@@ -193,6 +199,7 @@ object FilterCatalog {
         SourceDescriptor("Wellfound", "Wellfound", PortalType.WELLFOUND),
         SourceDescriptor("Instahyre", "Instahyre", PortalType.INSTAHYRE),
         SourceDescriptor("Unstop", "Unstop", PortalType.UNSTOP),
+        SourceDescriptor("Indeed", "Indeed", PortalType.INDEED),
         SourceDescriptor("Serper Dorks", "Serper Dorks")
     )
 
@@ -378,13 +385,20 @@ data class DashboardStats(
 )
 
 @Serializable
+data class PortalCrawlReport(
+    val jobs: List<DiscoveredJob> = emptyList(),
+    val portalsNeedingLogin: List<String> = emptyList()
+)
+
+@Serializable
 data class ScanSummary(
     val fetchedCount: Int = 0,
     val insertedCount: Int = 0,
     val duplicateCount: Int = 0,
     val sourcesSucceeded: List<String> = emptyList(),
     val errors: List<String> = emptyList(),
-    val insertedJobIds: List<Long> = emptyList()
+    val insertedJobIds: List<Long> = emptyList(),
+    val portalsNeedingLogin: List<String> = emptyList()
 )
 
 @Serializable

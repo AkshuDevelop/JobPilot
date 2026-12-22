@@ -47,12 +47,15 @@ import com.jobpilot.app.data.model.PortalType
 import com.jobpilot.app.data.model.ReferralStatus
 import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.data.prefs.UserSettings
+import com.jobpilot.app.data.security.PortalCookieHelper
+import com.jobpilot.app.data.security.PortalSessionStatus
 import com.jobpilot.app.data.work.JobScanWorker
 import com.jobpilot.app.ui.components.AppTab
 import com.jobpilot.app.ui.components.FloatingBottomBar
 import com.jobpilot.app.ui.screens.ApplicationsScreen
 import com.jobpilot.app.ui.screens.HomeScreen
 import com.jobpilot.app.ui.screens.OnboardingScreen
+import com.jobpilot.app.ui.screens.PortalLoginsScreen
 import com.jobpilot.app.ui.screens.ProfileScreen
 import com.jobpilot.app.ui.screens.ReferralsScreen
 import com.jobpilot.app.ui.sheets.ApiKeysSheet
@@ -142,9 +145,19 @@ fun JobPilotApp(container: AppContainer) {
     var showFilterSheet by remember { mutableStateOf(false) }
     var showAssistantSheet by remember { mutableStateOf(false) }
     var showOnboardingEditor by remember { mutableStateOf(false) }
+    var showPortalLoginsScreen by remember { mutableStateOf(false) }
+    var guidedPortalQueue by remember { mutableStateOf<List<PortalType>>(emptyList()) }
+    var lastScanPortalsNeedingLogin by remember { mutableStateOf<List<String>>(emptyList()) }
+    var portalCookieRefreshTick by remember { mutableStateOf(0) }
     var onboardingExtractedProfile by remember { mutableStateOf<ApplicantProfile?>(null) }
     var filterState by remember { mutableStateOf(JobFilterState()) }
     var activePortalLogin by remember { mutableStateOf<Pair<PortalType, String?>?>(null) }
+
+    val portalStatuses = remember(settings.connectedPortals, portalCookieRefreshTick) {
+        PortalType.entries.associateWith { portal ->
+            PortalCookieHelper.checkPortalSession(portal, portal.name in settings.connectedPortals)
+        }
+    }
     var previewItem by remember { mutableStateOf<JobWithApplication?>(null) }
     var smartApplyItem by remember { mutableStateOf<JobWithApplication?>(null) }
     var referralFinderJob by remember { mutableStateOf<JobEntity?>(null) }
@@ -376,6 +389,67 @@ fun JobPilotApp(container: AppContainer) {
             return@JobPilotTheme
         }
 
+        if (showPortalLoginsScreen) {
+            PortalLoginsScreen(
+                statuses = portalStatuses,
+                onBack = {
+                    showPortalLoginsScreen = false
+                    portalCookieRefreshTick++
+                },
+                onSignInPortal = { portal ->
+                    guidedPortalQueue = emptyList()
+                    activePortalLogin = portal to null
+                },
+                onReverifyPortal = { portal ->
+                    val status = PortalCookieHelper.checkPortalSession(portal, portal.name in settings.connectedPortals)
+                    val signedIn = status == PortalSessionStatus.SIGNED_IN
+                    scope.launch { container.preferences.setPortalConnected(portal.name, signedIn) }
+                    portalCookieRefreshTick++
+                    showToast("${portal.label}: ${status.label}")
+                },
+                onSignOutPortal = { portal ->
+                    PortalCookieHelper.clearPortalCookies(portal)
+                    scope.launch { container.preferences.setPortalConnected(portal.name, false) }
+                    portalCookieRefreshTick++
+                    showToast("Signed out of ${portal.label}")
+                },
+                onSignInAllUnsigned = {
+                    val unsigned = PortalType.entries.filter {
+                        portalStatuses[it] != PortalSessionStatus.SIGNED_IN
+                    }
+                    if (unsigned.isNotEmpty()) {
+                        guidedPortalQueue = unsigned.drop(1)
+                        activePortalLogin = unsigned.first() to null
+                    }
+                }
+            )
+            activePortalLogin?.let { (portal, customUrl) ->
+                PortalLoginSheet(
+                    portal = portal,
+                    initialUrl = customUrl,
+                    isCurrentlyConnected = portal.name in settings.connectedPortals,
+                    onConnectionChanged = { connected ->
+                        scope.launch { container.preferences.setPortalConnected(portal.name, connected) }
+                        portalCookieRefreshTick++
+                    },
+                    onDismiss = { detectedConnected ->
+                        if (detectedConnected) {
+                            scope.launch { container.preferences.setPortalConnected(portal.name, true) }
+                        }
+                        portalCookieRefreshTick++
+                        val next = guidedPortalQueue.firstOrNull()
+                        if (next != null) {
+                            guidedPortalQueue = guidedPortalQueue.drop(1)
+                            activePortalLogin = next to null
+                        } else {
+                            activePortalLogin = null
+                        }
+                    }
+                )
+            }
+            return@JobPilotTheme
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -395,6 +469,7 @@ fun JobPilotApp(container: AppContainer) {
                         keyVaultStatus = keyVaultStatus,
                         chatCount = chatMessages.size,
                         canRestoreDeleted = recentlyDeletedJobs.isNotEmpty(),
+                        portalsNeedingLogin = lastScanPortalsNeedingLogin,
                         isScanning = isScanning,
                         isRescoring = isRescoring,
                         isSendingChat = isSendingChat,
@@ -405,6 +480,7 @@ fun JobPilotApp(container: AppContainer) {
                                 scope.launch {
                                     runCatching { container.repository.scanAllSources() }
                                         .onSuccess { summary ->
+                                            lastScanPortalsNeedingLogin = summary.portalsNeedingLogin
                                             showToast("Added ${summary.insertedCount} new role(s) (${summary.duplicateCount} skipped)")
                                         }
                                         .onFailure { err ->
@@ -430,6 +506,7 @@ fun JobPilotApp(container: AppContainer) {
                             }
                         },
                         onRestoreLastDeleted = restoreLastJob,
+                        onOpenPortalLogins = { showPortalLoginsScreen = true },
                         onOpenPastePost = { showPastePostSheet = true },
                         onOpenFilters = { showFilterSheet = true },
                         onOpenSetupKeys = { showApiKeysSheet = true },
@@ -570,6 +647,7 @@ fun JobPilotApp(container: AppContainer) {
                         },
                         onOpenApiKeys = { showApiKeysSheet = true },
                         onEditAutofillProfile = { showOnboardingEditor = true },
+                        onOpenPortalLogins = { showPortalLoginsScreen = true },
                         onOpenPortalLogin = { portal ->
                             activePortalLogin = portal to null
                         },

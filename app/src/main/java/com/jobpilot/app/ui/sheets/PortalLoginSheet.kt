@@ -48,6 +48,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.jobpilot.app.data.model.PortalType
+import com.jobpilot.app.data.security.PortalCookieHelper
+import com.jobpilot.app.data.security.PortalSessionStatus
 import com.jobpilot.app.ui.components.PrimaryPillButton
 import com.jobpilot.app.ui.components.SecondaryPillButton
 import com.jobpilot.app.ui.components.StatusPill
@@ -55,8 +57,8 @@ import com.jobpilot.app.ui.theme.JobPilotTheme
 
 /**
  * Full-screen authenticated portal login WebView.
- * Persists cookies via Android [CookieManager] so Smart Apply and JD enrichment
- * reuse real user-authenticated sessions (never storing raw passwords).
+ * Uses [PortalCookieHelper] (no double `https://` prefix bug) and auto-closes
+ * smoothly once a real auth cookie is detected after login.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -69,21 +71,14 @@ fun PortalLoginSheet(
 ) {
     val colors = JobPilotTheme.colors
     val targetUrl = initialUrl?.takeIf { it.isNotBlank() } ?: portal.loginUrl
+    val isCustomBrowseMode = !initialUrl.isNullOrBlank() && initialUrl != portal.loginUrl
     var progress by remember { mutableIntStateOf(0) }
     var currentUrl by remember { mutableStateOf(targetUrl) }
-    var detectedConnected by remember { mutableStateOf(isCurrentlyConnected) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    fun checkAuthCookies(): Boolean {
-        val cm = CookieManager.getInstance()
-        return portal.cookieDomains.any { domain ->
-            val raw = cm.getCookie("https://$domain").orEmpty()
-            if (raw.isBlank()) return@any false
-            portal.authCookieNames.any { name ->
-                raw.contains("$name=", ignoreCase = true)
-            }
-        }
+    var sessionStatus by remember {
+        mutableStateOf(PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected))
     }
+    var didAutoClose by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(portal) {
         onDispose {
@@ -95,7 +90,8 @@ fun PortalLoginSheet(
     Dialog(
         onDismissRequest = {
             runCatching { CookieManager.getInstance().flush() }
-            onDismiss(detectedConnected || checkAuthCookies())
+            val nowSignedIn = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected) == PortalSessionStatus.SIGNED_IN
+            onDismiss(nowSignedIn)
         },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
@@ -124,7 +120,8 @@ fun PortalLoginSheet(
                         .border(0.75.dp, colors.borderHairline, CircleShape)
                         .clickable {
                             runCatching { CookieManager.getInstance().flush() }
-                            onDismiss(detectedConnected || checkAuthCookies())
+                            val nowSignedIn = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected) == PortalSessionStatus.SIGNED_IN
+                            onDismiss(nowSignedIn)
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -149,11 +146,24 @@ fun PortalLoginSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                val isSignedIn = sessionStatus == PortalSessionStatus.SIGNED_IN
                 StatusPill(
-                    text = if (detectedConnected) "Connected" else "Sign in",
-                    containerColor = if (detectedConnected) colors.emeraldTint else colors.amberTint,
-                    contentColor = if (detectedConnected) colors.emerald else colors.amber,
-                    dotColor = if (detectedConnected) colors.emerald else colors.amber
+                    text = sessionStatus.label,
+                    containerColor = when (sessionStatus) {
+                        PortalSessionStatus.SIGNED_IN -> colors.emeraldTint
+                        PortalSessionStatus.SESSION_EXPIRED -> colors.amberTint
+                        PortalSessionStatus.NOT_SIGNED_IN -> colors.tile
+                    },
+                    contentColor = when (sessionStatus) {
+                        PortalSessionStatus.SIGNED_IN -> colors.emerald
+                        PortalSessionStatus.SESSION_EXPIRED -> colors.amber
+                        PortalSessionStatus.NOT_SIGNED_IN -> colors.textSecondary
+                    },
+                    dotColor = when (sessionStatus) {
+                        PortalSessionStatus.SIGNED_IN -> colors.emerald
+                        PortalSessionStatus.SESSION_EXPIRED -> colors.amber
+                        PortalSessionStatus.NOT_SIGNED_IN -> if (isSignedIn) colors.emerald else colors.textMuted
+                    }
                 )
             }
 
@@ -186,7 +196,7 @@ fun PortalLoginSheet(
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            settings.userAgentString = settings.userAgentString.replace("; wv", "")
+                            settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
                             setOnTouchListener { v, _ ->
                                 v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -206,10 +216,15 @@ fun PortalLoginSheet(
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (!url.isNullOrBlank()) currentUrl = url
                                     runCatching { CookieManager.getInstance().flush() }
-                                    val nowConnected = checkAuthCookies()
-                                    if (nowConnected && !detectedConnected) {
-                                        detectedConnected = true
+                                    val newStatus = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected)
+                                    sessionStatus = newStatus
+                                    if (newStatus == PortalSessionStatus.SIGNED_IN) {
                                         onConnectionChanged(true)
+                                        // Smoothly auto-close after login completes (never close while browsing referrals)
+                                        if (!isCustomBrowseMode && !didAutoClose) {
+                                            didAutoClose = true
+                                            onDismiss(true)
+                                        }
                                     }
                                 }
                             }
@@ -227,20 +242,8 @@ fun PortalLoginSheet(
                     text = "Sign out / Clear",
                     leadingIcon = Icons.Outlined.Logout,
                     onClick = {
-                        runCatching {
-                            val cm = CookieManager.getInstance()
-                            portal.cookieDomains.forEach { domain ->
-                                val raw = cm.getCookie("https://$domain").orEmpty()
-                                raw.split(';').forEach { pair ->
-                                    val key = pair.substringBefore('=').trim()
-                                    if (key.isNotBlank()) {
-                                        cm.setCookie("https://$domain", "$key=; Max-Age=0; path=/")
-                                    }
-                                }
-                            }
-                            cm.flush()
-                        }
-                        detectedConnected = false
+                        PortalCookieHelper.clearPortalCookies(portal)
+                        sessionStatus = PortalSessionStatus.NOT_SIGNED_IN
                         onConnectionChanged(false)
                         webViewRef?.loadUrl(portal.loginUrl)
                     },
@@ -251,9 +254,11 @@ fun PortalLoginSheet(
                     leadingIcon = Icons.Outlined.CheckCircle,
                     onClick = {
                         runCatching { CookieManager.getInstance().flush() }
-                        detectedConnected = true
-                        onConnectionChanged(true)
-                        onDismiss(true)
+                        val checked = PortalCookieHelper.checkPortalSession(portal, true)
+                        sessionStatus = checked
+                        val signedIn = checked == PortalSessionStatus.SIGNED_IN
+                        onConnectionChanged(signedIn)
+                        onDismiss(signedIn)
                     },
                     modifier = Modifier.weight(1f)
                 )

@@ -92,6 +92,7 @@ fun ProfileScreen(
     onTargetRolesChange: (String) -> Unit,
     onOpenApiKeys: () -> Unit,
     onEditAutofillProfile: () -> Unit,
+    onOpenPortalLogins: () -> Unit,
     onOpenPortalLogin: (PortalType) -> Unit,
     onUploadResume: () -> Unit,
     onConnectOrDisconnectGmail: () -> Unit,
@@ -207,6 +208,17 @@ fun ProfileScreen(
                         options = listOf("System", "Light", "Dark"),
                         selectedIndex = modes.indexOf(settings.appearanceMode).coerceAtLeast(0),
                         onSelect = { onAppearanceChange(modes[it]) }
+                    )
+                }
+                val signedInTotal = PortalType.entries.count { it.name in settings.connectedPortals }
+                ArchitecturalCard(contentPadding = 0.dp) {
+                    EngineRow(
+                        icon = Icons.Outlined.PersonSearch,
+                        title = "Connected Portals & Logins",
+                        subtitle = "$signedInTotal / ${PortalType.entries.size} signed in · LinkedIn, Naukri, Internshala, Indeed…",
+                        badge = "$signedInTotal/${PortalType.entries.size}",
+                        badgeActive = signedInTotal > 0,
+                        onClick = onOpenPortalLogins
                     )
                 }
             }

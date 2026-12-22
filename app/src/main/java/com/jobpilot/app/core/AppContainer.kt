@@ -8,6 +8,7 @@ import com.jobpilot.app.automation.GmailAuthManager
 import com.jobpilot.app.automation.GmailSender
 import com.jobpilot.app.automation.KeywordBenchmarker
 import com.jobpilot.app.automation.NvidiaNimClient
+import com.jobpilot.app.automation.PortalCrawler
 import com.jobpilot.app.automation.ReferralFinder
 import com.jobpilot.app.automation.ResumeParser
 import com.jobpilot.app.automation.TailoringPipeline
@@ -101,6 +102,8 @@ class AppContainer(context: Context) {
         aiRouter = aiRouter
     )
 
+    val portalCrawler: PortalCrawler = PortalCrawler(context = appContext)
+
     init {
         PreGenerationWorker.preGenRunner = { _, jobId ->
             val job = repository.getJobById(jobId)
@@ -120,6 +123,12 @@ class AppContainer(context: Context) {
             if (ids.isNotEmpty()) {
                 PreGenerationWorker.enqueue(appContext, ids)
             }
+        }
+        repository.portalCrawlRunner = { portals, settings, resumeKeywords ->
+            portalCrawler.crawlPortals(portals, settings, resumeKeywords)
+        }
+        repository.renderedJdFetcher = { url ->
+            portalCrawler.fetchRenderedJdText(url)
         }
     }
 

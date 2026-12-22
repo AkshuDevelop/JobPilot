@@ -94,6 +94,7 @@ fun HomeScreen(
     keyVaultStatus: KeyVaultStatus,
     chatCount: Int,
     canRestoreDeleted: Boolean,
+    portalsNeedingLogin: List<String> = emptyList(),
     isScanning: Boolean,
     isRescoring: Boolean,
     isSendingChat: Boolean,
@@ -101,6 +102,7 @@ fun HomeScreen(
     onScanSources: () -> Unit,
     onScoreAllJobs: () -> Unit,
     onRestoreLastDeleted: () -> Unit,
+    onOpenPortalLogins: () -> Unit = {},
     onOpenPastePost: () -> Unit,
     onOpenFilters: () -> Unit,
     onOpenSetupKeys: () -> Unit,
@@ -272,6 +274,28 @@ fun HomeScreen(
                         selectedIndex = selectedSegment,
                         onSelect = { selectedSegment = it }
                     )
+                    if (portalsNeedingLogin.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        val label = if (portalsNeedingLogin.size == 1) {
+                            "${portalsNeedingLogin.first().lowercase().replaceFirstChar { it.uppercase() }} session needed — Sign in"
+                        } else {
+                            "${portalsNeedingLogin.size} portals need login — Sign in"
+                        }
+                        ArchitecturalCard(
+                            containerColor = colors.amberTint,
+                            borderColor = colors.amber.copy(alpha = 0.25f),
+                            cornerRadius = 16.dp,
+                            contentPadding = 12.dp,
+                            onClick = onOpenPortalLogins,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.amber
+                            )
+                        }
+                    }
                     if (jobs.isNotEmpty() || canRestoreDeleted) {
                         Spacer(Modifier.height(8.dp))
                         Row(

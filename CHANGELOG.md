@@ -2,6 +2,14 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.10.0] - 2026-12-22
+
+### Added
+- **Authenticated Offscreen Portal Crawler (`PortalCrawler`)**: Crawls signed-in portals (**LinkedIn, Naukri, Internshala, Wellfound, Instahyre, Unstop, Indeed**) using shared persistent WebView cookies to extract up to 15 real individual job cards per portal and hydrate JS-shell JDs (`fetchRenderedJdText`).
+- **Dedicated Connected Portals & Logins Hub (`PortalLoginsScreen`)**: Full-screen hub for all 7 portals (now including **Indeed**) with real cookie verification (`Signed in` / `Session expired` / `Not signed in`), guided **`Sign in to all portals`** flow, per-portal **`Re-verify` / `Sign out`**, and Home scan-prompt banner when a portal needs login.
+- **Strict Positive Leaf-URL Firewall (`JobUrlFilter`) & Startup Purge (`purgeInvalidSearchJobs`)**: Defaults to **REJECT** unless a URL explicitly matches an individual job listing pattern, blocks `"jobs in"`, `"internships in"`, `"Top 10"`, and aggregator titles, and automatically purges stale search/directory/gate-failing rows before scanning.
+- **Cookie Session Verifier (`PortalCookieHelper`)**: Fixed double-`https://` cookie lookup bug in `PortalLoginSheet`, verifies exact non-empty non-deleted auth cookie values, and auto-closes login sheets cleanly once authenticated.
+
 ## [0.9.0] - 2026-12-22
 
 ### Added
