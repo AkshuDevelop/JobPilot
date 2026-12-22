@@ -2,6 +2,11 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.11.1] - 2026-12-22
+
+### Fixed
+- **Blank White Login WebView on ColorOS / Realme / Chromium 159:** Replaced the transparent `Dialog` wrapper and `RoundedCornerShape` clip around the login `WebView` in `PortalLoginSheet` with an in-window full-screen `Box` overlay (`MATCH_PARENT` layout params + hardware layer + `BackHandler`), eliminating the blank white/transparent compositor surface.
+
 ## [0.11.0] - 2026-12-22
 
 ### Fixed

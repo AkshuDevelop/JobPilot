@@ -2,6 +2,8 @@ package com.jobpilot.app.ui.sheets
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -47,9 +49,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.jobpilot.app.data.model.PortalType
 import com.jobpilot.app.data.security.PortalCookieHelper
 import com.jobpilot.app.data.security.PortalSessionStatus
@@ -91,21 +93,21 @@ fun PortalLoginSheet(
         }
     }
 
-    Dialog(
-        onDismissRequest = {
-            runCatching { CookieManager.getInstance().flush() }
-            val nowSignedIn = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected) == PortalSessionStatus.SIGNED_IN
-            onDismiss(nowSignedIn)
-        },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    BackHandler {
+        runCatching { CookieManager.getInstance().flush() }
+        val nowSignedIn = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected) == PortalSessionStatus.SIGNED_IN
+        onDismiss(nowSignedIn)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(50f)
+            .background(colors.canvas)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.canvas)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -180,18 +182,23 @@ fun PortalLoginSheet(
                 )
             }
 
+            // Avoid clipping hardware-accelerated WebView with RoundedCornerShape (causes blank white surface on ColorOS / Chromium)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(18.dp))
-                    .border(0.75.dp, colors.borderStrong, RoundedCornerShape(18.dp))
+                    .border(0.75.dp, colors.borderStrong)
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
                             webViewRef = this
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
                             setBackgroundColor(android.graphics.Color.WHITE)
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
