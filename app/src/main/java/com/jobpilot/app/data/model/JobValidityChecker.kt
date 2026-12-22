@@ -36,13 +36,13 @@ object JobValidityChecker {
         "customer support", "office manager", "facilities", "bookkeeper"
     )
 
-    private val EXECUTIVE_TITLE_REGEX = Regex(
-        "\\b(vp|vice president|chief|cxo|cto|cfo|cmo|coo|director|head of|svp|evp)\\b",
+    private val SENIOR_LEVEL_REGEX = Regex(
+        "\\b(senior|sr\\.?|lead|staff|principal|architect|manager|head|director|vp|vice president|chief|distinguished|founding|iii|iv|v|l4|l5|l6)\\b",
         RegexOption.IGNORE_CASE
     )
 
-    private val SENIOR_IC_REGEX = Regex(
-        "\\b(principal|staff engineer|distinguished)\\b",
+    private val HIGH_EXP_JD_REGEX = Regex(
+        "\\b([3-9]|1[0-9])\\+?\\s*(years?|yrs?)\\s+(of\\s+)?(experience|exp)\\b",
         RegexOption.IGNORE_CASE
     )
 
@@ -74,6 +74,22 @@ object JobValidityChecker {
         "remoteok.com"
     )
 
+    private val CURATED_TECH_KEYWORDS: List<String> = listOf(
+        "kotlin", "android", "jetpack compose", "coroutines", "mvvm", "hilt", "dagger",
+        "java", "javascript", "typescript", "react", "react native", "next.js", "vue", "angular",
+        "node.js", "express", "vite", "tailwind", "html", "css", "redux", "graphql",
+        "python", "fastapi", "django", "flask", "pandas", "numpy", "scikit-learn",
+        "sql", "postgresql", "postgres", "mysql", "mongodb", "sqlite", "room", "redis", "firebase", "supabase",
+        "webrtc", "socket.io", "websocket", "rest", "rest api", "grpc", "microservices",
+        "gemini", "openai", "llm", "genai", "rag", "langchain", "hugging face", "nlp",
+        "machine learning", "deep learning", "ml", "ai", "pytorch", "tensorflow", "opencv", "computer vision",
+        "docker", "kubernetes", "aws", "gcp", "azure", "ci/cd", "github actions", "terraform",
+        "git", "linux", "bash", "shell", "fish", "php", "laravel",
+        "c++", "c#", "go", "golang", "rust", "ruby", "rails", "scala",
+        "flutter", "dart", "swift", "ios", "ktor", "spring boot", "junit", "pytest",
+        "data science", "data engineering", "etl", "spark", "airflow", "kafka", "elastic"
+    )
+
     private val STOP_WORDS = setOf(
         "the", "and", "for", "with", "that", "this", "from", "your", "will", "have", "are",
         "you", "our", "all", "can", "who", "role", "job", "work", "team", "experience",
@@ -83,8 +99,36 @@ object JobValidityChecker {
     )
 
     /**
-     * Deterministic gate blocking non-tech / executive mismatches (e.g. "Head of Marketing
-     * and Communications") unless that keyword is explicitly requested in [targetRoles].
+     * Extracts real technical skills/languages/frameworks from the user's Master Resume
+     * and onboarding skills summary using a curated tech dictionary (~80 keywords).
+     */
+    fun extractResumeKeywords(
+        resume: ResumeProfileEntity?,
+        profile: ApplicantProfile? = null
+    ): Set<String> {
+        val combined = buildString {
+            if (resume != null) {
+                append(resume.rawText).append(' ')
+                append(resume.parsedJson).append(' ')
+            }
+            if (profile != null) {
+                append(profile.skillsSummary).append(' ')
+                append(profile.bioPitch).append(' ')
+                append(profile.currentRole).append(' ')
+                append(profile.branch)
+            }
+        }.lowercase(Locale.US)
+
+        if (combined.isBlank()) return emptySet()
+
+        return CURATED_TECH_KEYWORDS.filter { keyword ->
+            containsKeyword(combined, keyword)
+        }.toSet()
+    }
+
+    /**
+     * Deterministic gate blocking non-tech / executive / senior mismatches when the user
+     * is searching for intern/fresher/early-career roles.
      */
     fun isRelevantToTargetRoles(
         title: String,
@@ -106,14 +150,14 @@ object JobValidityChecker {
             }
         }
 
-        val seekingEarlyCareer = rolesLower.any { role ->
-            "intern" in role || "fresher" in role || "junior" in role || "sde" in role || "entry" in role
-        }
-        if (seekingEarlyCareer && EXECUTIVE_TITLE_REGEX.containsMatchIn(titleLower)) {
-            val explicitlyWanted = rolesLower.any { role ->
-                EXECUTIVE_TITLE_REGEX.containsMatchIn(role)
+        val seekingEarlyCareer = isEarlyCareerTarget(rolesLower)
+        if (seekingEarlyCareer) {
+            if (SENIOR_LEVEL_REGEX.containsMatchIn(titleLower)) {
+                return false
             }
-            if (!explicitlyWanted) return false
+            if (HIGH_EXP_JD_REGEX.containsMatchIn(description)) {
+                return false
+            }
         }
 
         if (rolesLower.isEmpty()) return true
@@ -123,20 +167,18 @@ object JobValidityChecker {
 
         val haystackLower = "$titleLower ${description.take(400).lowercase(Locale.US)}"
         val titleMatches = roleTokens.any { token ->
-            Regex("\\b${Regex.escape(token)}\\b").containsMatchIn(titleLower)
+            containsKeyword(titleLower, token)
         }
         if (titleMatches) return true
 
-        // Fallback: allow generic tech engineering titles when the user targets software/dev roles
         val coreTechTitle = Regex(
-            "\\b(software|engineer|developer|android|kotlin|backend|frontend|full[- ]?stack|machine learning|ml|ai|llm|genai|data scientist|data engineer|python|devops|sre|sde|research|intern)\\b",
+            "\\b(software|engineer|developer|android|kotlin|backend|frontend|full[- ]?stack|machine learning|ml|ai|llm|genai|data scientist|data engineer|python|devops|sre|sde|research|intern|fresher|trainee|graduate)\\b",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(titleLower)
         if (coreTechTitle) return true
 
-        // Otherwise require at least 2 role token matches in the snippet/description
         val descHits = roleTokens.count { token ->
-            Regex("\\b${Regex.escape(token)}\\b").containsMatchIn(haystackLower)
+            containsKeyword(haystackLower, token)
         }
         return descHits >= 2
     }
@@ -154,7 +196,8 @@ object JobValidityChecker {
         targetRoles: List<String> = emptyList(),
         preferredLocations: List<String> = emptyList(),
         expandNearby: Boolean = true,
-        includeRemote: Boolean = true
+        includeRemote: Boolean = true,
+        applicantProfile: ApplicantProfile? = null
     ): JobValidityResult {
         val combinedText = "$title\n$company\n$description\n$url"
         val lowerText = combinedText.lowercase(Locale.US)
@@ -189,7 +232,6 @@ object JobValidityChecker {
             severeFlags++
         }
 
-        // Positive validity signals
         val trustedBoard = TRUSTED_BOARD_PATTERNS.any { it in lowerUrl || it in lowerSource }
         val hasDecentDescription = description.trim().length >= 120
         val hasKnownCompany = company.trim().length >= 2
@@ -202,7 +244,6 @@ object JobValidityChecker {
             else -> JobValidityStatus.CAUTION.name
         }
 
-        // Baseline match score (0..100) heavily driven by role relevance + resume skill overlap
         val (score, rationale) = computeMatchScore(
             title = title,
             description = description,
@@ -210,6 +251,7 @@ object JobValidityChecker {
             isRemote = isRemote,
             lowerText = lowerText,
             resume = resume,
+            applicantProfile = applicantProfile,
             targetRoles = targetRoles,
             preferredLocations = preferredLocations,
             expandNearby = expandNearby,
@@ -233,6 +275,7 @@ object JobValidityChecker {
         isRemote: Boolean,
         lowerText: String,
         resume: ResumeProfileEntity?,
+        applicantProfile: ApplicantProfile?,
         targetRoles: List<String>,
         preferredLocations: List<String>,
         expandNearby: Boolean,
@@ -244,63 +287,63 @@ object JobValidityChecker {
         val rolesLower = targetRoles.map { it.lowercase(Locale.US).trim() }.filter { it.isNotBlank() }
         val roleRelevant = isRelevantToTargetRoles(title, description, targetRoles)
 
-        var score = if (roleRelevant) 36 else 18
+        var score = if (roleRelevant) 30 else 15
         val reasons = mutableListOf<String>()
 
         if (!roleRelevant) {
             reasons.add("Outside target role focus")
         }
 
-        // 1. Target role title alignment (dominant weight: up to +32)
+        // 1. Target role title alignment (up to +24)
         val roleTokens = rolesLower.flatMap { tokenize(it) }.toSet()
         if (roleTokens.isNotEmpty()) {
             val exactRolePhrase = rolesLower.any { it.length >= 4 && it in titleLower }
-            val titleMatches = roleTokens.count { token ->
-                Regex("\\b${Regex.escape(token)}\\b").containsMatchIn(titleLower)
-            }
-            val descMatches = roleTokens.count { token ->
-                Regex("\\b${Regex.escape(token)}\\b").containsMatchIn(lowerText)
-            }
-            val roleBoost = ((if (exactRolePhrase) 14 else 0) + titleMatches * 8 + descMatches * 2)
-                .coerceAtMost(32)
+            val titleMatches = roleTokens.count { token -> containsKeyword(titleLower, token) }
+            val descMatches = roleTokens.count { token -> containsKeyword(lowerText, token) }
+            val roleBoost = ((if (exactRolePhrase) 10 else 0) + titleMatches * 6 + descMatches)
+                .coerceAtMost(24)
             if (roleBoost > 0) {
                 score += roleBoost
                 if (titleMatches > 0 || exactRolePhrase) reasons.add("Strong role match")
             }
         }
 
-        // 2. Seniority penalty for early-career targets
-        val seekingEarlyCareer = rolesLower.any {
-            "intern" in it || "fresher" in it || "junior" in it || "sde" in it
-        }
-        if (seekingEarlyCareer) {
-            when {
-                EXECUTIVE_TITLE_REGEX.containsMatchIn(titleLower) -> {
-                    score -= 32
-                    reasons.add("Executive seniority mismatch")
+        // 2. Heavy weight on REAL resume tech keyword overlaps (+8 per matched skill, up to +48)
+        val resumeSkills = extractResumeKeywords(resume, applicantProfile)
+        if (resumeSkills.isNotEmpty()) {
+            val matchedSkills = resumeSkills.filter { kw -> containsKeyword(lowerText, kw) }
+            val skillBoost = (matchedSkills.size * 8).coerceAtMost(48)
+            score += skillBoost
+            if (matchedSkills.isNotEmpty()) {
+                val preview = matchedSkills.take(4).joinToString(", ")
+                val suffix = if (matchedSkills.size > 4) " +${matchedSkills.size - 4}" else ""
+                reasons.add("Matches $preview$suffix")
+            }
+        } else {
+            // Fallback generic overlap if no curated tech skills extracted yet
+            val fallbackText = buildString {
+                if (resume != null) {
+                    append(resume.rawText).append(' ').append(resume.parsedJson)
                 }
-                SENIOR_IC_REGEX.containsMatchIn(titleLower) -> {
-                    score -= 18
-                    reasons.add("Principal/Staff seniority")
-                }
+            }
+            val fallbackKeywords = extractFallbackKeywords(fallbackText, limit = 25)
+            if (fallbackKeywords.isNotEmpty()) {
+                val hits = fallbackKeywords.count { kw -> kw in lowerText }
+                val ratio = hits.toDouble() / minOf(fallbackKeywords.size, 10).coerceAtLeast(1)
+                score += (ratio * 24).toInt().coerceIn(0, 24)
+                if (hits >= 3) reasons.add("$hits resume skill matches")
             }
         }
 
-        // 3. Resume keyword overlap (up to +26)
-        val resumeText = buildString {
-            if (resume != null) {
-                append(resume.rawText)
-                append(' ')
-                append(resume.parsedJson)
+        // 3. Harsh seniority mismatch penalty for early-career searches
+        if (isEarlyCareerTarget(rolesLower)) {
+            if (SENIOR_LEVEL_REGEX.containsMatchIn(titleLower)) {
+                score -= 36
+                reasons.add("Seniority mismatch")
+            } else if (HIGH_EXP_JD_REGEX.containsMatchIn(description)) {
+                score -= 28
+                reasons.add("Requires 3+ yrs exp")
             }
-        }
-        val resumeKeywords = extractTopKeywords(resumeText, limit = 35)
-        if (resumeKeywords.isNotEmpty()) {
-            val hits = resumeKeywords.count { kw -> kw in lowerText }
-            val ratio = hits.toDouble() / minOf(resumeKeywords.size, 12).coerceAtLeast(1)
-            val resumeBoost = (ratio * 26).toInt().coerceIn(0, 26)
-            score += resumeBoost
-            if (hits >= 3) reasons.add("$hits resume skill matches")
         }
 
         // 4. Location / Remote fit (up to +10)
@@ -334,14 +377,34 @@ object JobValidityChecker {
         return cappedScore to rationale
     }
 
+    private fun isEarlyCareerTarget(rolesLower: List<String>): Boolean {
+        val wantsEarly = rolesLower.any { role ->
+            "intern" in role || "fresher" in role || "junior" in role ||
+                "entry" in role || "student" in role || "trainee" in role || "graduate" in role
+        }
+        val explicitlyWantsSenior = rolesLower.any { role ->
+            "senior" in role || "lead" in role || "staff" in role || "principal" in role
+        }
+        return wantsEarly && !explicitlyWantsSenior
+    }
+
+    private fun containsKeyword(haystackLower: String, keyword: String): Boolean {
+        val escaped = Regex.escape(keyword.lowercase(Locale.US))
+        return if (keyword.any { !it.isLetterOrDigit() }) {
+            Regex("(?<![a-z0-9])$escaped(?![a-z0-9])").containsMatchIn(haystackLower)
+        } else {
+            Regex("\\b$escaped\\b").containsMatchIn(haystackLower)
+        }
+    }
+
     private fun tokenize(text: String): List<String> {
         return text.lowercase(Locale.US)
-            .split(Regex("[^a-z0-9+#]+"))
-            .map { it.trim() }
+            .split(Regex("[^a-z0-9+#.]+"))
+            .map { it.trim('.') }
             .filter { it.length >= 2 && it !in STOP_WORDS }
     }
 
-    private fun extractTopKeywords(text: String, limit: Int): Set<String> {
+    private fun extractFallbackKeywords(text: String, limit: Int): Set<String> {
         if (text.isBlank()) return emptySet()
         return tokenize(text)
             .filter { it.length >= 3 || it in setOf("ai", "ml", "go", "c++", "js", "ts", "sql") }

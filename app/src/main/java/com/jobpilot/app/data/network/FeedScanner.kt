@@ -35,12 +35,14 @@ class FeedScanner(
         preferredLocations: String = "",
         expandNearby: Boolean = true,
         includeRemote: Boolean = true,
-        maxPerFeed: Int = 35
+        maxPerFeed: Int = 35,
+        resumeKeywords: Set<String> = emptySet(),
+        isEarlyCareer: Boolean = true
     ): List<DiscoveredJob> = withContext(Dispatchers.IO) {
         val keywords = targetRoles
             .map { it.trim().lowercase(Locale.US) }
             .filter { it.isNotBlank() }
-        val matchTokens = buildRoleTokens(keywords)
+        val matchTokens = buildRoleTokens(keywords) + resumeKeywords.map { it.lowercase(Locale.US) }
         val expandedPreferred = LocationClusterHelper.expandLocations(preferredLocations, expandNearby)
 
         val allJobs = coroutineScope {
@@ -58,6 +60,17 @@ class FeedScanner(
                 async {
                     runCatching { fetchAshbyBoard(slug, matchTokens) }.getOrDefault(emptyList())
                 }
+            }
+            val bingJobs = async {
+                runCatching {
+                    fetchBingRssIndiaJobs(
+                        targetRoles = keywords,
+                        resumeKeywords = resumeKeywords,
+                        expandedLocations = expandedPreferred,
+                        includeRemote = includeRemote,
+                        isEarlyCareer = isEarlyCareer
+                    )
+                }.getOrDefault(emptyList())
             }
             val ddgJobs = async {
                 runCatching {
@@ -82,6 +95,7 @@ class FeedScanner(
                 addAll(greenhouseJobs.awaitAll().flatten())
                 addAll(leverJobs.awaitAll().flatten())
                 addAll(ashbyJobs.awaitAll().flatten())
+                addAll(bingJobs.await())
                 addAll(ddgJobs.await())
                 addAll(remotiveJobs.await())
                 addAll(arbeitnowJobs.await())
@@ -110,7 +124,7 @@ class FeedScanner(
                 }
             }
             .distinctBy { it.url.ifBlank { "${it.company}|${it.title}".lowercase(Locale.US) } }
-            .take(180)
+            .take(250)
     }
 
     /**
@@ -159,6 +173,109 @@ class FeedScanner(
             .take(limit.coerceIn(1, 15))
     }
 
+    // ---- Zero-Key Bing RSS Search for India Boards ----
+
+    private fun fetchBingRssIndiaJobs(
+        targetRoles: List<String>,
+        resumeKeywords: Set<String>,
+        expandedLocations: List<String>,
+        includeRemote: Boolean,
+        isEarlyCareer: Boolean
+    ): List<DiscoveredJob> {
+        val skillHint = resumeKeywords.take(3).joinToString(" OR ")
+        val roleSeed = targetRoles.take(3).ifEmpty {
+            listOf("Software Engineer Intern", "Android Developer", "AI ML Intern")
+        }.joinToString(" OR ") { "\"$it\"" }
+        val seniorityClause = if (isEarlyCareer) " (intern OR internship OR fresher OR \"entry level\")" else ""
+        val roleClause = if (skillHint.isNotBlank()) "($roleSeed OR $skillHint)$seniorityClause" else "($roleSeed)$seniorityClause"
+
+        val locTerms = buildList {
+            add("India")
+            addAll(expandedLocations.take(4))
+            if (includeRemote) add("remote")
+        }.distinct()
+        val locClause = "(${locTerms.joinToString(" OR ")})"
+
+        val queries = listOf(
+            "site:internshala.com $roleClause $locClause",
+            "site:unstop.com $roleClause $locClause",
+            "site:wellfound.com $roleClause $locClause",
+            "site:linkedin.com/jobs $roleClause $locClause",
+            "site:naukri.com $roleClause $locClause",
+            "site:instahyre.com $roleClause $locClause",
+            "site:workatastartup.com $roleClause $locClause"
+        )
+
+        return buildList {
+            for (query in queries) {
+                val xml = fetchBingRssXml(query) ?: continue
+                val items = parseBingRssItems(xml)
+                for (item in items.take(15)) {
+                    val combined = "${item.title}\n${item.snippet}"
+                    val lower = combined.lowercase(Locale.US)
+                    val isRemote = REMOTE_REGEX.containsMatchIn(lower)
+                    val isNcr = NCR_REGEX.containsMatchIn(lower)
+                    add(
+                        DiscoveredJob(
+                            title = cleanWebJobTitle(item.title),
+                            company = inferCompanyFromWebResult(item.title, item.snippet),
+                            location = inferIndiaLocation(combined, isRemote, isNcr),
+                            source = inferSourceFromUrl(item.url),
+                            url = item.url,
+                            description = item.snippet,
+                            isRemote = isRemote,
+                            isNcr = isNcr,
+                            contactEmail = EMAIL_REGEX.find(combined)?.value.orEmpty()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun fetchBingRssXml(query: String): String? {
+        val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+        val request = Request.Builder()
+            .url("https://www.bing.com/search?format=rss&q=$encoded")
+            .addHeader("Accept", "application/rss+xml, application/xml, text/xml")
+            .addHeader(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+            .get()
+            .build()
+
+        return runCatching {
+            shortClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) null else response.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun parseBingRssItems(xml: String): List<DdgResult> {
+        return RSS_ITEM_REGEX.findAll(xml).mapNotNull { match ->
+            val block = match.groupValues[1]
+            val title = extractXmlTag(block, "title")
+            val link = extractXmlTag(block, "link")
+            val desc = extractXmlTag(block, "description")
+            if (title.isBlank() || link.isBlank()) return@mapNotNull null
+            DdgResult(
+                title = stripHtml(title),
+                url = link.trim(),
+                snippet = stripHtml(desc)
+            )
+        }.toList()
+    }
+
+    private fun extractXmlTag(block: String, tag: String): String {
+        val match = Regex("<$tag[^>]*>(.*?)</$tag>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(block) ?: return ""
+        return match.groupValues[1]
+            .replace("<![CDATA[", "")
+            .replace("]]>", "")
+            .trim()
+    }
+
     // ---- Public ATS JSON Boards ----
 
     private fun fetchGreenhouseBoard(slug: String, matchTokens: Set<String>): List<DiscoveredJob> {
@@ -173,7 +290,7 @@ class FeedScanner(
 
         return buildList {
             for (i in 0 until jobs.length()) {
-                if (size >= 25) break
+                if (size >= 35) break
                 val obj = jobs.optJSONObject(i) ?: continue
                 val title = obj.optString("title").trim()
                 val jobUrl = obj.optString("absolute_url").trim()
@@ -216,7 +333,7 @@ class FeedScanner(
 
         return buildList {
             for (i in 0 until jobs.length()) {
-                if (size >= 25) break
+                if (size >= 35) break
                 val obj = jobs.optJSONObject(i) ?: continue
                 val title = obj.optString("text").trim()
                 val jobUrl = obj.optString("hostedUrl").trim()
@@ -264,7 +381,7 @@ class FeedScanner(
 
         return buildList {
             for (i in 0 until jobs.length()) {
-                if (size >= 20) break
+                if (size >= 35) break
                 val obj = jobs.optJSONObject(i) ?: continue
                 val title = obj.optString("title").trim()
                 val jobUrl = obj.optString("jobUrl").trim()
@@ -410,7 +527,7 @@ class FeedScanner(
 
     suspend fun fetchRemotiveJobs(
         searchTerm: String = "",
-        limit: Int = 30
+        limit: Int = 35
     ): List<DiscoveredJob> = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode(searchTerm.trim(), StandardCharsets.UTF_8.name())
         val url = if (encoded.isNotBlank()) {
@@ -454,7 +571,7 @@ class FeedScanner(
 
     suspend fun fetchArbeitnowJobs(
         roleKeywords: List<String> = emptyList(),
-        limit: Int = 25
+        limit: Int = 35
     ): List<DiscoveredJob> = withContext(Dispatchers.IO) {
         val body = executeGet("https://www.arbeitnow.com/api/job-board-api") ?: return@withContext emptyList()
         val root = JSONObject(body)
@@ -500,7 +617,7 @@ class FeedScanner(
 
     suspend fun fetchJobicyJobs(
         roleKeywords: List<String> = emptyList(),
-        limit: Int = 25
+        limit: Int = 35
     ): List<DiscoveredJob> = withContext(Dispatchers.IO) {
         val tag = when {
             roleKeywords.any { "android" in it } -> "android"
@@ -551,7 +668,7 @@ class FeedScanner(
 
     suspend fun fetchRemoteOkJobs(
         roleKeywords: List<String> = emptyList(),
-        limit: Int = 25
+        limit: Int = 35
     ): List<DiscoveredJob> = withContext(Dispatchers.IO) {
         val body = executeGet("https://remoteok.com/api") ?: return@withContext emptyList()
         val array = runCatching { JSONArray(body) }.getOrNull() ?: return@withContext emptyList()
@@ -605,8 +722,8 @@ class FeedScanner(
     // ---- Smart Filtering & Helpers ----
 
     /**
-     * Filters out strictly US/Germany/EU/Canada/UK/Australia-only postings across title,
-     * location, and description unless they are explicitly India/worldwide/APAC/Asia-eligible
+     * Filters out strictly foreign-restricted postings (Argentina/LATAM/North America/EU/UK/US/etc.)
+     * across title, location, and description unless they are explicitly India/worldwide/APAC-eligible
      * or match one of the user's preferred locations.
      */
     private fun isForeignRestrictedJob(
@@ -620,19 +737,16 @@ class FeedScanner(
         val descLower = description.lowercase(Locale.US)
         val combined = "$titleLower\n$locLower\n$descLower"
 
-        // Explicit India / worldwide / global / APAC / Asia eligibility overrides foreign city mentions
         val explicitlyGlobalOrIndia = GLOBAL_OR_INDIA_REGEX.containsMatchIn(locLower) ||
             GLOBAL_OR_INDIA_REGEX.containsMatchIn(titleLower) ||
             expandedPreferred.any { it.lowercase(Locale.US) in locLower }
 
         if (explicitlyGlobalOrIndia) return false
 
-        // Hard block explicit region-lock / work-auth restrictions anywhere in title/location/description
         if (REGION_LOCK_REGEX.containsMatchIn(combined)) {
             return !GLOBAL_OR_INDIA_REGEX.containsMatchIn(descLower)
         }
 
-        // Check foreign city/country restrictions in location or title
         if (FOREIGN_ONLY_LOC_REGEX.containsMatchIn(locLower) ||
             FOREIGN_ONLY_LOC_REGEX.containsMatchIn(titleLower)
         ) {
@@ -723,7 +837,7 @@ class FeedScanner(
         val request = Request.Builder()
             .url(url)
             .addHeader("Accept", "application/json")
-            .addHeader("User-Agent", "JobPilotAndroid/0.3")
+            .addHeader("User-Agent", "JobPilotAndroid/0.7")
             .get()
             .build()
 
@@ -754,7 +868,9 @@ class FeedScanner(
         private val GREENHOUSE_SLUGS = listOf(
             "razorpay", "groww", "cred", "postman", "browserstack", "phonepe",
             "stripe", "gitlab", "coinbase", "figma", "notion", "vercel",
-            "anthropic", "databricks", "cloudflare", "mongodb"
+            "anthropic", "databricks", "cloudflare", "mongodb", "elastic",
+            "confluent", "datadog", "twilio", "dropbox", "airtable",
+            "webflow", "reddit", "discord", "samsara", "plaid", "brex"
         )
         private val LEVER_SLUGS = listOf(
             "meesho", "dunzo", "paytm", "zeta", "cred", "atlassian", "spotify"
@@ -763,6 +879,10 @@ class FeedScanner(
             "linear", "perplexity", "openai", "ramp", "cohere", "langfuse", "supabase"
         )
 
+        private val RSS_ITEM_REGEX = Regex(
+            "<item>(.*?)</item>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
         private val DDG_RESULT_LINK_REGEX = Regex(
             "<a[^>]*class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
@@ -775,6 +895,7 @@ class FeedScanner(
         private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
         private val REMOTE_REGEX = Regex("\\b(remote|work from home|wfh|anywhere)\\b", RegexOption.IGNORE_CASE)
         private val NCR_REGEX = Regex("\\b(delhi|new delhi|noida|greater noida|gurgaon|gurugram|faridabad|ghaziabad|ncr)\\b", RegexOption.IGNORE_CASE)
+
         private val GLOBAL_OR_INDIA_REGEX = Regex(
             "\\b(india|worldwide|anywhere|global|apac|asia)\\b",
             RegexOption.IGNORE_CASE
@@ -784,7 +905,7 @@ class FeedScanner(
             RegexOption.IGNORE_CASE
         )
         private val FOREIGN_ONLY_LOC_REGEX = Regex(
-            "\\b(germany|berlin|munich|hamburg|frankfurt|stuttgart|austria|vienna|switzerland|zurich|france|paris|netherlands|amsterdam|dublin|spain|madrid|barcelona|italy|poland|london|united states|san francisco|new york|seattle|austin|boston|chicago|los angeles|toronto|vancouver|sydney|us only|u\\.s\\. only|usa only|canada only|uk only|eu only|europe only)\\b",
+            "\\b(argentina|brazil|mexico|chile|colombia|peru|uruguay|costa rica|latam|latin america|south america|north america|americas|spain|madrid|barcelona|france|paris|italy|portugal|poland|romania|ukraine|czech|hungary|sweden|norway|denmark|finland|switzerland|zurich|austria|vienna|belgium|netherlands|amsterdam|ireland|dublin|germany|berlin|munich|hamburg|frankfurt|stuttgart|emea|uk|united kingdom|london|usa|united states|u\\.s\\.|san francisco|new york|seattle|austin|boston|chicago|los angeles|canada|toronto|vancouver|new zealand|australia|sydney|japan|korea|singapore)\\b",
             RegexOption.IGNORE_CASE
         )
         private val NOISE_ROLE_TOKENS = setOf("and", "the", "for", "with", "of", "in", "or")

@@ -129,4 +129,84 @@ class JobValidityCheckerTest {
             )
         )
     }
+
+    @Test
+    fun isRelevantToTargetRoles_strictlyBlocksSeniorLeadStaffAndHighExpForEarlyCareer() {
+        val earlyCareerRoles = listOf("Software Engineer Intern", "Android Developer Fresher", "AI/ML Intern")
+
+        val rejectedTitles = listOf(
+            "Senior Full Stack Software Engineer" to "Build scalable web apps.",
+            "Senior Developer" to "Work with React and Node.js.",
+            "Staff Backend Engineer" to "Own distributed storage.",
+            "Lead Engineer" to "Lead a squad of 6 engineers.",
+            "Software Engineer" to "Requires 5+ years experience in Kotlin and Android."
+        )
+        rejectedTitles.forEach { (title, desc) ->
+            assertTrue(
+                "Expected '$title' ('$desc') to be rejected for early-career targets",
+                !JobValidityChecker.isRelevantToTargetRoles(title, desc, earlyCareerRoles)
+            )
+        }
+
+        val acceptedTitles = listOf(
+            "Software Engineer Intern" to "0-1 years experience in Kotlin or Python.",
+            "Android Developer (Fresher)" to "Fresh graduates welcome.",
+            "AI/ML Intern" to "Build RAG prototypes with Python and Gemini."
+        )
+        acceptedTitles.forEach { (title, desc) ->
+            assertTrue(
+                "Expected '$title' to be accepted for early-career targets",
+                JobValidityChecker.isRelevantToTargetRoles(title, desc, earlyCareerRoles)
+            )
+        }
+    }
+
+    @Test
+    fun extractResumeKeywords_extractsTechStackAndBoostsMatchingJobs() {
+        val resume = ResumeProfileEntity(
+            id = 1,
+            fullName = "Akshat Kumar",
+            rawText = "BCA student building apps with Kotlin, Jetpack Compose, React, Node.js, and Python.",
+            parsedJson = "",
+            updatedAt = 0L
+        )
+        val keywords = JobValidityChecker.extractResumeKeywords(resume = resume, profile = null)
+
+        assertTrue("kotlin" in keywords)
+        assertTrue("jetpack compose" in keywords)
+        assertTrue("react" in keywords)
+        assertTrue("node.js" in keywords)
+        assertTrue("python" in keywords)
+
+        val matched = JobValidityChecker.evaluate(
+            title = "Android Developer Intern",
+            company = "Razorpay",
+            location = "Bangalore",
+            url = "https://boards.greenhouse.io/razorpay/jobs/999",
+            source = "Greenhouse",
+            description = "Internship working on Kotlin, Jetpack Compose, and Python tooling.",
+            contactEmail = "careers@razorpay.com",
+            isRemote = false,
+            resume = resume,
+            targetRoles = listOf("Android Developer Intern"),
+            preferredLocations = listOf("Bangalore")
+        )
+        val unmatched = JobValidityChecker.evaluate(
+            title = "Software Engineer Intern",
+            company = "Razorpay",
+            location = "Bangalore",
+            url = "https://boards.greenhouse.io/razorpay/jobs/998",
+            source = "Greenhouse",
+            description = "Internship working on COBOL and mainframe batch scripts.",
+            contactEmail = "careers@razorpay.com",
+            isRemote = false,
+            resume = resume,
+            targetRoles = listOf("Android Developer Intern"),
+            preferredLocations = listOf("Bangalore")
+        )
+        assertTrue(
+            "Expected resume-matched score (${matched.matchScore}) > unmatched (${unmatched.matchScore})",
+            matched.matchScore > unmatched.matchScore
+        )
+    }
 }

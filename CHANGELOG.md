@@ -2,6 +2,17 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.7.0] - 2026-12-22
+
+### Fixed
+- **Strict Seniority & Experience Blocking (`JobValidityChecker`)**: Strictly rejects `Senior`, `Sr.`, `Lead`, `Staff`, `Principal`, `Architect`, `Manager`, `Head`, `Director`, `VP`, `Chief`, `Founding`, `III`/`IV`/`V`/`L4–L6` titles and JDs requiring `3+` years of experience when `targetRoles` are early-career (`intern`/`fresher`/`junior`/`entry`/`student`/`trainee`/`graduate`).
+- **Expanded Foreign-Only Filtering (`FeedScanner`)**: Filters out Argentina, Brazil, Mexico, LATAM, North America, European countries, UK, US, Canada, Australia, New Zealand, Japan, Korea, and Singapore-only postings unless explicitly open to India, worldwide, anywhere, global, APAC, or a user preferred location.
+
+### Added
+- **Multi-Select Seniority & Domain Filter Chips (`FilterSheet` + `HomeScreen`)**: Upgraded `JobFilterState` to `selectedSeniorities: Set<String>` and `selectedDomains: Set<String>` so you can toggle any combination (e.g. `Internship` + `Fresher`) independently, with `All` resetting each group.
+- **Resume-Driven Job Scoring & Bing RSS Discovery (`FeedScanner` + `JobPilotRepository`)**: Added curated `extractResumeKeywords(resume, profile)` (~80 tech skills) weighted heavily into job match scores, zero-key **Bing RSS** Indian job-board search (`internshala.com`, `unstop.com`, `wellfound.com`, `linkedin.com/jobs`, `naukri.com`, `instahyre.com`, `workatastartup.com`), and expanded Greenhouse/Lever/Ashby ATS boards (35/board, 250 total cap).
+- **Resume-Matched Rationale Display**: Home job cards now show up to 2 lines of match rationale explaining why each role fits your resume.
+
 ## [0.6.2] - 2026-12-22
 
 ### Fixed

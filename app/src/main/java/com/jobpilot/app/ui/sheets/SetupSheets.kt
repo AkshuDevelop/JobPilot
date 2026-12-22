@@ -335,17 +335,16 @@ fun PastePostSheet(
 }
 
 data class JobFilterState(
-    val domain: String = "All",
-    val seniority: String = "All",
+    val selectedDomains: Set<String> = emptySet(),      // empty = All
+    val selectedSeniorities: Set<String> = emptySet(),  // empty = All (multi-select: Internship, Fresher, Full-Time)
     val source: String = "All",
     val sortBy: String = "Best Match"
 ) {
-    fun activeCount(): Int = listOf(
-        domain != "All",
-        seniority != "All",
-        source != "All",
-        sortBy != "Best Match"
-    ).count { it }
+    fun activeCount(): Int =
+        selectedDomains.size +
+            selectedSeniorities.size +
+            (if (source != "All") 1 else 0) +
+            (if (sortBy != "Best Match") 1 else 0)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -369,14 +368,14 @@ fun FilterSheet(
     var expandNearby by remember(settings.expandNearbyCities) { mutableStateOf(settings.expandNearbyCities) }
     var minScore by remember(settings.minMatchScore) { mutableFloatStateOf(settings.minMatchScore.toFloat()) }
 
-    var domain by remember(filterState.domain) { mutableStateOf(filterState.domain) }
-    var seniority by remember(filterState.seniority) { mutableStateOf(filterState.seniority) }
+    var selectedDomains by remember(filterState.selectedDomains) { mutableStateOf(filterState.selectedDomains) }
+    var selectedSeniorities by remember(filterState.selectedSeniorities) { mutableStateOf(filterState.selectedSeniorities) }
     var source by remember(filterState.source) { mutableStateOf(filterState.source) }
     var sortBy by remember(filterState.sortBy) { mutableStateOf(filterState.sortBy) }
 
     val quickCities = listOf("Bangalore", "Delhi", "Hyderabad", "Mumbai", "Pune", "Chennai", "Kolkata", "Chandigarh")
-    val domains = listOf("All", "AI / ML", "Android", "Backend", "Full-Stack", "Data", "DevOps")
-    val seniorities = listOf("All", "Internship", "Fresher", "Full-Time")
+    val domains = listOf("AI / ML", "Android", "Backend", "Full-Stack", "Data", "DevOps")
+    val seniorities = listOf("Internship", "Fresher", "Full-Time")
     val sources = listOf("All", "LinkedIn", "Internshala", "Instahyre", "Wellfound", "YC", "Naukri", "Unstop", "ATS", "Remote")
     val sorts = listOf("Best Match", "Newest", "Verified First")
 
@@ -409,8 +408,8 @@ fun FilterSheet(
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.textSecondary,
                     modifier = Modifier.clickable {
-                        domain = "All"
-                        seniority = "All"
+                        selectedDomains = emptySet()
+                        selectedSeniorities = emptySet()
                         source = "All"
                         sortBy = "Best Match"
                         minScore = 0f
@@ -439,37 +438,55 @@ fun FilterSheet(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                SectionHeaderLabel("Domain")
+                SectionHeaderLabel("Domain (multi-select)")
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val allDomainsActive = selectedDomains.isEmpty()
+                    StatusPill(
+                        text = "All",
+                        containerColor = if (allDomainsActive) colors.cta else colors.tile,
+                        contentColor = if (allDomainsActive) colors.ctaText else colors.textPrimary,
+                        modifier = Modifier.clickable { selectedDomains = emptySet() }
+                    )
                     domains.forEach { option ->
-                        val active = domain == option
+                        val active = option in selectedDomains
                         StatusPill(
                             text = option,
                             containerColor = if (active) colors.cta else colors.tile,
                             contentColor = if (active) colors.ctaText else colors.textPrimary,
-                            modifier = Modifier.clickable { domain = option }
+                            modifier = Modifier.clickable {
+                                selectedDomains = if (active) selectedDomains - option else selectedDomains + option
+                            }
                         )
                     }
                 }
 
                 Spacer(Modifier.height(12.dp))
-                SectionHeaderLabel("Type / Seniority")
+                SectionHeaderLabel("Type / Seniority (multi-select)")
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val allSenActive = selectedSeniorities.isEmpty()
+                    StatusPill(
+                        text = "All",
+                        containerColor = if (allSenActive) colors.cta else colors.tile,
+                        contentColor = if (allSenActive) colors.ctaText else colors.textPrimary,
+                        modifier = Modifier.clickable { selectedSeniorities = emptySet() }
+                    )
                     seniorities.forEach { option ->
-                        val active = seniority == option
+                        val active = option in selectedSeniorities
                         StatusPill(
                             text = option,
                             containerColor = if (active) colors.cta else colors.tile,
                             contentColor = if (active) colors.ctaText else colors.textPrimary,
-                            modifier = Modifier.clickable { seniority = option }
+                            modifier = Modifier.clickable {
+                                selectedSeniorities = if (active) selectedSeniorities - option else selectedSeniorities + option
+                            }
                         )
                     }
                 }
@@ -587,8 +604,8 @@ fun FilterSheet(
                         expandNearby,
                         minScore.roundToInt(),
                         JobFilterState(
-                            domain = domain,
-                            seniority = seniority,
+                            selectedDomains = selectedDomains,
+                            selectedSeniorities = selectedSeniorities,
                             source = source,
                             sortBy = sortBy
                         )

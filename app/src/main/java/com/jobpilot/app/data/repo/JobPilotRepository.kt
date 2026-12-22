@@ -159,7 +159,8 @@ class JobPilotRepository(
                     targetRoles = targetRoles,
                     preferredLocations = preferredLocs,
                     expandNearby = currentSettings.expandNearbyCities,
-                    includeRemote = currentSettings.includeRemote
+                    includeRemote = currentSettings.includeRemote,
+                    applicantProfile = currentSettings.applicantProfile
                 )
 
                 val entity = JobEntity(
@@ -213,7 +214,8 @@ class JobPilotRepository(
                 targetRoles = targetRoles,
                 preferredLocations = preferredLocs,
                 expandNearby = currentSettings.expandNearbyCities,
-                includeRemote = currentSettings.includeRemote
+                includeRemote = currentSettings.includeRemote,
+                applicantProfile = currentSettings.applicantProfile
             )
             jobDao.update(
                 job.copy(
@@ -253,18 +255,32 @@ class JobPilotRepository(
     suspend fun scanAllSources(): ScanSummary = withContext(Dispatchers.IO) {
         val currentSettings = preferences.getSettingsSnapshot()
         val targetRoles = parseRoles(currentSettings.targetRoles)
+        val resume = resumeProfileDao.getProfile()
+        val resumeKeywords = JobValidityChecker.extractResumeKeywords(
+            resume = resume,
+            profile = currentSettings.applicantProfile
+        )
+        val isEarlyCareer = targetRoles.any { role ->
+            val l = role.lowercase(Locale.US)
+            "intern" in l || "fresher" in l || "junior" in l || "entry" in l || "graduate" in l
+        } && targetRoles.none { role ->
+            val l = role.lowercase(Locale.US)
+            "senior" in l || "lead" in l || "staff" in l || "principal" in l
+        }
 
         val collected = mutableListOf<DiscoveredJob>()
         val succeeded = mutableListOf<String>()
         val errors = mutableListOf<String>()
 
-        // Free public JSON job feeds (zero API key required: Remotive, Arbeitnow, Jobicy, RemoteOK)
+        // Free public JSON job feeds + concurrent ATS boards + Bing RSS + DuckDuckGo
         runCatching {
             feedScanner.scanFreeFeeds(
                 targetRoles = targetRoles,
                 preferredLocations = currentSettings.preferredLocations,
                 expandNearby = currentSettings.expandNearbyCities,
-                includeRemote = currentSettings.includeRemote
+                includeRemote = currentSettings.includeRemote,
+                resumeKeywords = resumeKeywords,
+                isEarlyCareer = isEarlyCareer
             )
         }.onSuccess { jobs ->
             collected.addAll(jobs)
@@ -333,7 +349,8 @@ class JobPilotRepository(
             targetRoles = parseRoles(currentSettings.targetRoles),
             preferredLocations = LocationClusterHelper.parseLocationList(currentSettings.preferredLocations),
             expandNearby = currentSettings.expandNearbyCities,
-            includeRemote = currentSettings.includeRemote
+            includeRemote = currentSettings.includeRemote,
+            applicantProfile = currentSettings.applicantProfile
         )
 
         val now = System.currentTimeMillis()

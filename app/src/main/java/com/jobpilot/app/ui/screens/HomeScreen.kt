@@ -153,22 +153,39 @@ fun HomeScreen(
                     includeRemote = settings.includeRemote
                 )
             }
-            val matchesDomain = when (filterState.domain) {
-                "All" -> true
-                "AI / ML" -> listOf("ai", "ml", "machine learning", "llm", "genai", "nlp", "deep learning").any { text.contains(it) }
-                "Android" -> listOf("android", "kotlin", "compose", "mobile").any { text.contains(it) }
-                "Backend" -> listOf("backend", "back-end", "api", "spring", "node", "golang", "django", "fastapi").any { text.contains(it) }
-                "Full-Stack" -> listOf("full-stack", "fullstack", "full stack", "react", "next.js", "typescript").any { text.contains(it) }
-                "Data" -> listOf("data scientist", "data science", "data engineer", "analytics", "sql").any { text.contains(it) }
-                "DevOps" -> listOf("devops", "sre", "kubernetes", "docker", "cloud", "terraform").any { text.contains(it) }
-                else -> true
+            val matchesDomain = if (filterState.selectedDomains.isEmpty()) {
+                true
+            } else {
+                filterState.selectedDomains.any { dom ->
+                    when (dom) {
+                        "AI / ML" -> listOf("ai", "ml", "machine learning", "llm", "genai", "nlp", "deep learning").any { text.contains(it) }
+                        "Android" -> listOf("android", "kotlin", "compose", "mobile").any { text.contains(it) }
+                        "Backend" -> listOf("backend", "back-end", "api", "spring", "node", "golang", "django", "fastapi").any { text.contains(it) }
+                        "Full-Stack" -> listOf("full-stack", "fullstack", "full stack", "react", "next.js", "typescript").any { text.contains(it) }
+                        "Data" -> listOf("data scientist", "data science", "data engineer", "analytics", "sql").any { text.contains(it) }
+                        "DevOps" -> listOf("devops", "sre", "kubernetes", "docker", "cloud", "terraform").any { text.contains(it) }
+                        else -> false
+                    }
+                }
             }
-            val matchesSeniority = when (filterState.seniority) {
-                "All" -> true
-                "Internship" -> listOf("intern", "internship", "trainee").any { text.contains(it) }
-                "Fresher" -> listOf("fresher", "new grad", "graduate", "junior", "entry level", "0-1").any { text.contains(it) }
-                "Full-Time" -> !job.title.contains("intern", ignoreCase = true)
-                else -> true
+            val matchesSeniority = if (filterState.selectedSeniorities.isEmpty()) {
+                true
+            } else {
+                val wantsFullTime = "Full-Time" in filterState.selectedSeniorities
+                val isSeniorTitle = Regex("\\b(senior|sr\\.?|lead|staff|principal|architect|manager|director|vp|head)\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(job.title)
+                if (!wantsFullTime && isSeniorTitle) {
+                    false
+                } else {
+                    filterState.selectedSeniorities.any { sen ->
+                        when (sen) {
+                            "Internship" -> listOf("intern", "internship", "trainee").any { text.contains(it) }
+                            "Fresher" -> listOf("fresher", "new grad", "graduate", "junior", "entry level", "0-1").any { text.contains(it) }
+                            "Full-Time" -> !job.title.contains("intern", ignoreCase = true)
+                            else -> false
+                        }
+                    }
+                }
             }
             val matchesSource = when (filterState.source) {
                 "All" -> true
