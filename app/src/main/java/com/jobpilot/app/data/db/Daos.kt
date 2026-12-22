@@ -109,6 +109,9 @@ interface ApplicationDao {
     @Query("DELETE FROM applications WHERE jobId = :jobId")
     suspend fun deleteByJobId(jobId: Long)
 
+    @Query("DELETE FROM applications WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
     @Query("SELECT COUNT(*) FROM applications WHERE stage = :stage")
     fun observeCountByStage(stage: String): Flow<Int>
 

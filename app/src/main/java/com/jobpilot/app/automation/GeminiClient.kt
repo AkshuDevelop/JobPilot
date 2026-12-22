@@ -194,8 +194,9 @@ class GeminiClient(
             appendLine("- matchScore: integer 0..100 honest fit score.")
             appendLine("- roleMode: exactly one of \"INTERN_FRESHER\", \"FULL_TIME\", \"AI_ML\".")
             appendLine("- redFlags: list any unpaid work, training bond, fee/deposit, commission-only, or suspicious terms found in the JD (empty array if none).")
-            appendLine("- tailoredResume.skillLines: categorized plain-text lines (\"Languages\", \"Frameworks & Libraries\", \"Tools & Infrastructure\", \"AI & Data\"). Omit empty categories. Every skill MUST be evidenced in tailoredResume.projects or tailoredResume.experiences.")
-            appendLine("- tailoredResume.projects: 2-3 highest-scoring projects, each with 2-3 verifiable bullets.")
+            appendLine("- tailoredResume.skillLines: categorized plain-text lines (\"Languages\", \"Frameworks & Libraries\", \"Tools & Infrastructure\", \"AI & Data\"). Preserve all relevant real core skills from Master Resume (evidenced in projects/experiences). Omit empty categories.")
+            appendLine("- tailoredResume.projects: PRESERVE ALL relevant technical projects (up to 4) from Master Resume with 2-3 detailed, verifiable bullets each. Do NOT aggressively strip real technical work down to 1-2 sparse bullets.")
+            appendLine("- tailoredResume.experiences: PRESERVE all relevant internships/experience entries with 2-3 concrete bullets each.")
             appendLine("- emailSubject/emailBody: genuinely human-written, first-person developer cold email (100-170 words) directly elaborating on the candidate's real matching projects, stack, and implementation details from Master Resume. Sound like a real engineer reaching out, NOT a bot. Sign off strictly as \"$realName\". ZERO AI cliches (never write \"I am thrilled\", \"I am excited to apply\", \"leverage my skills\", \"dynamic environment\", \"delve\", \"passionate\", \"synergy\", \"fast-paced\", or em dashes).")
             appendLine("- referralDraftSubject/referralDraftBody: short, conversational, genuinely human first-person referral note referencing 1-2 real matching projects from Master Resume (never auto-sent; user must approve). Sign off strictly as \"$realName\". ZERO AI cliches or em dashes.")
             appendLine("- Return raw JSON only. No markdown fences or prose outside the JSON object.")
@@ -354,10 +355,10 @@ class GeminiClient(
 
         executeGenerateContentWithResilience(
             apiKey = apiKey,
-            systemInstruction = "You are JobPilot, a concise, practical, anti-slop job-search assistant inside an Android app. Give direct, actionable advice grounded in the user's real workspace context. Never invent jobs, stats, or credentials.",
+            systemInstruction = "You are JobPilot, a sharp, data-aware job-hunt copilot inside an Android app. Reference the user's EXACT jobs, companies, match scores, validity badges, saved count, and Master Resume skills/gaps from the provided workspace context. Give concrete, structured, scannable answers with zero fluff or vague generic advice. Never invent jobs, stats, or credentials.",
             userPrompt = prompt,
             jsonMode = false,
-            temperature = 0.35
+            temperature = 0.3
         ).map { it.first }
     }
 

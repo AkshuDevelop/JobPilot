@@ -157,11 +157,14 @@ class SerperClient(
         }
 
         return listOf(
+            "site:workatastartup.com ($rolesClause)$locSuffix",
             "site:linkedin.com/jobs ($rolesClause)$locSuffix",
             "site:linkedin.com/posts ($rolesClause) (\"hiring\" OR \"looking for\" OR \"DM\" OR \"send resume\")$locSuffix",
             "site:internshala.com ($rolesClause)$locSuffix",
+            "site:instahyre.com ($rolesClause)$locSuffix",
             "site:wellfound.com ($rolesClause)$locSuffix",
             "site:naukri.com ($rolesClause)$locSuffix",
+            "site:unstop.com ($rolesClause)$locSuffix",
             "site:docs.google.com/forms ($rolesClause) (\"hiring\" OR \"intern\" OR \"apply\")$locSuffix",
             "(site:greenhouse.io OR site:lever.co OR site:ashbyhq.com) ($rolesClause)$locSuffix",
             "site:x.com ($rolesClause) (\"hiring\" OR \"apply\" OR \"DM\")$locSuffix"
@@ -190,11 +193,14 @@ class SerperClient(
     private fun inferSourceFromUrl(url: String): String {
         val lower = url.lowercase(Locale.US)
         return when {
+            "workatastartup.com" in lower -> "YC"
             "linkedin.com/posts" in lower -> "LinkedIn Post"
             "linkedin.com/jobs" in lower -> "LinkedIn Jobs"
             "internshala.com" in lower -> "Internshala"
+            "instahyre.com" in lower -> "Instahyre"
             "wellfound.com" in lower -> "Wellfound"
             "naukri.com" in lower -> "Naukri"
+            "unstop.com" in lower -> "Unstop"
             "x.com" in lower || "twitter.com" in lower -> "X Post"
             "docs.google.com/forms" in lower -> "Google Form"
             "greenhouse.io" in lower -> "Greenhouse"

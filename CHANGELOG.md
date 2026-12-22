@@ -2,6 +2,20 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.4.0] - 2026-12-22
+
+### Added
+- **Swipe-to-Delete (`HomeScreen` & `ApplicationsScreen`)**: Bi-directional (`StartToEnd` & `EndToStart`) `SwipeToDismissBox` with smooth animated red gradient reveal and instant Room deletion + snackbar confirmation.
+- **Count Bubbles in Applications Segments**: `SegmentedPillControl` now shows crisp numeric bubbles directly on **`Ready [N]`**, **`In Progress [N]`**, and **`Sent [N]`**.
+- **Full-Screen Data-Aware AI Assistant (`AssistantSheet` + `AssistantHelper`)**: Replaced passive chat history with a full-screen dialog using `.imePadding()` (fixes keyboard overlap on both Home composer and Assistant), smart quick-prompt chips, live Room DB context summary, and deterministic local categorization fallback when Gemini is unavailable or hits 503.
+- **Rich Multi-Facet Filter Sheet (`JobFilterState`)**: Added Domain chips (`AI / ML`, `Android`, `Backend`, `Full-Stack`, `Data`, `DevOps`), Type/Seniority chips (`Internship`, `Fresher`, `Full-Time`), Source chips (`LinkedIn`, `Internshala`, `Instahyre`, `Wellfound`, `YC`, `Naukri`, `Unstop`, `ATS`, `Remote`), Sort By (`Best Match`, `Newest`, `Verified First`), Min Match Score slider, Reset All button, and active filter count badge.
+- **Strict Target-Role Relevance Filtering (`JobValidityChecker.isRelevantToTargetRoles`)**: Hard-excludes non-tech/executive mismatches (e.g. Marketing, PR, Communications, Sales, HR, Legal, Finance, Support) unless explicitly requested in `targetRoles`, and penalizes senior/VP/Director titles when targeting internships/fresher roles.
+- **Expanded India & Startup Job Sources**: Added explicit discovery coverage for **Y Combinator (`workatastartup.com`)**, **Instahyre**, **Internshala**, **Wellfound**, **Naukri**, **Unstop**, and **LinkedIn Jobs** alongside concurrent Greenhouse/Lever/Ashby ATS boards.
+- **Expandable Gmail OAuth Setup Guide**: Added an inline 3-step guide on the amber `Gmail Not Connected` card with one-tap copy for both `com.jobpilot.app` and the live signing SHA-1 fingerprint, plus zero-setup **Open in Gmail App** note.
+
+### Improved
+- **Preserve Relevant Resume Content (`AtsPdfBuilder` + `GeminiClient`)**: Tightened compact 1-page spacing (`10 pt` body / `36 pt` margin floor, crisp line spacing) before trimming so up to 4 projects and 3 bullets per project/experience are preserved whenever they fit on 1 page.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

@@ -389,6 +389,10 @@ class JobPilotRepository(
         jobDao.deleteById(jobId)
     }
 
+    suspend fun restoreJob(job: JobEntity): Long = withContext(Dispatchers.IO) {
+        jobDao.upsert(job)
+    }
+
     // ---- Applications CRUD ----
 
     suspend fun getApplicationByJobId(jobId: Long): ApplicationEntity? = withContext(Dispatchers.IO) {
@@ -411,6 +415,14 @@ class JobPilotRepository(
         } else {
             applicationDao.updateStageByJobId(jobId, stage.name)
         }
+    }
+
+    suspend fun deleteApplicationByJobId(jobId: Long) = withContext(Dispatchers.IO) {
+        applicationDao.deleteByJobId(jobId)
+    }
+
+    suspend fun deleteApplication(appId: Long) = withContext(Dispatchers.IO) {
+        applicationDao.deleteById(appId)
     }
 
     // ---- Referrals CRUD ----

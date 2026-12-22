@@ -25,16 +25,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -257,7 +264,8 @@ fun SegmentedPillControl(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badges: List<Int> = emptyList()
 ) {
     val colors = JobPilotTheme.colors
     val safeIndex = selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0))
@@ -295,6 +303,7 @@ fun SegmentedPillControl(
         Row(modifier = Modifier.fillMaxSize()) {
             options.forEachIndexed { index, label ->
                 val isSelected = index == safeIndex
+                val badgeCount = badges.getOrNull(index)
                 val textColor by animateColorAsState(
                     targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
                     animationSpec = spring(
@@ -315,19 +324,101 @@ fun SegmentedPillControl(
                         ) { onSelect(index) },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        color = textColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (badgeCount != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) colors.cta else colors.borderStrong)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isSelected) colors.ctaText else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeToDeleteCard(
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 24.dp,
+    content: @Composable () -> Unit
+) {
+    val colors = JobPilotTheme.colors
+    val shape = RoundedCornerShape(cornerRadius)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart) {
+                onDelete()
+                true
+            } else {
+                false
+            }
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            val direction = dismissState.dismissDirection
+            val isStart = direction == SwipeToDismissBoxValue.StartToEnd
+            val isEnd = direction == SwipeToDismissBoxValue.EndToStart
+            val brush = when {
+                isStart -> Brush.horizontalGradient(
+                    colors = listOf(Color(0xFFDC2626), Color(0xFFEF4444).copy(alpha = 0.25f), Color.Transparent)
+                )
+                isEnd -> Brush.horizontalGradient(
+                    colors = listOf(Color.Transparent, Color(0xFFEF4444).copy(alpha = 0.25f), Color(0xFFDC2626))
+                )
+                else -> Brush.horizontalGradient(colors = listOf(Color.Transparent, Color.Transparent))
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(shape)
+                    .background(brush)
+                    .padding(horizontal = 22.dp),
+                contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd
+            ) {
+                if (isStart || isEnd) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "Delete",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        },
+        content = { content() }
+    )
 }
 
 @Composable

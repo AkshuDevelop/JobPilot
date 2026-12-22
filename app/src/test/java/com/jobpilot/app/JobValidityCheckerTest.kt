@@ -78,7 +78,55 @@ class JobValidityCheckerTest {
         assertEquals(JobValidityStatus.VERIFIED.name, result.status)
         assertTrue(result.redFlags.isEmpty())
         assertTrue("Expected high match score, got ${result.matchScore}", result.matchScore >= 75)
-        assertTrue(result.matchRationale.contains("Matches target role"))
+        assertTrue(result.matchRationale.contains("Strong role match"))
         assertTrue(result.matchRationale.contains("Preferred location"))
+    }
+
+    @Test
+    fun isRelevantToTargetRoles_blocksMarketingAndExecutiveMismatches() {
+        val roles = listOf("AI/ML Intern", "Android Developer", "Software Engineer Intern", "SDE Fresher")
+
+        assertTrue(
+            !JobValidityChecker.isRelevantToTargetRoles(
+                title = "Head of Marketing and Communications",
+                description = "Lead brand strategy, PR campaigns, and social media.",
+                targetRoles = roles
+            )
+        )
+        assertTrue(
+            !JobValidityChecker.isRelevantToTargetRoles(
+                title = "Senior HR Manager",
+                description = "Own people ops, payroll, and employee engagement.",
+                targetRoles = roles
+            )
+        )
+        assertTrue(
+            !JobValidityChecker.isRelevantToTargetRoles(
+                title = "VP of Engineering",
+                description = "Lead 200+ engineers across global offices.",
+                targetRoles = roles
+            )
+        )
+        assertTrue(
+            JobValidityChecker.isRelevantToTargetRoles(
+                title = "AI/ML Intern",
+                description = "Build LLM pipelines with Python and PyTorch.",
+                targetRoles = roles
+            )
+        )
+        assertTrue(
+            JobValidityChecker.isRelevantToTargetRoles(
+                title = "Android Developer",
+                description = "Work on Kotlin and Jetpack Compose.",
+                targetRoles = roles
+            )
+        )
+        assertTrue(
+            JobValidityChecker.isRelevantToTargetRoles(
+                title = "Software Engineer Intern",
+                description = "Backend and mobile systems.",
+                targetRoles = roles
+            )
+        )
     }
 }

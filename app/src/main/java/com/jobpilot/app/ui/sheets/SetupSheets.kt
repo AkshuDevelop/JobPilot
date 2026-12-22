@@ -334,12 +334,33 @@ fun PastePostSheet(
     }
 }
 
+data class JobFilterState(
+    val domain: String = "All",
+    val seniority: String = "All",
+    val source: String = "All",
+    val sortBy: String = "Best Match"
+) {
+    fun activeCount(): Int = listOf(
+        domain != "All",
+        seniority != "All",
+        source != "All",
+        sortBy != "Best Match"
+    ).count { it }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FilterSheet(
     settings: UserSettings,
+    filterState: JobFilterState,
     onDismiss: () -> Unit,
-    onApply: (preferredLocations: String, includeRemote: Boolean, expandNearby: Boolean, minMatchScore: Int) -> Unit
+    onApply: (
+        preferredLocations: String,
+        includeRemote: Boolean,
+        expandNearby: Boolean,
+        minMatchScore: Int,
+        newFilterState: JobFilterState
+    ) -> Unit
 ) {
     val colors = JobPilotTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -348,7 +369,16 @@ fun FilterSheet(
     var expandNearby by remember(settings.expandNearbyCities) { mutableStateOf(settings.expandNearbyCities) }
     var minScore by remember(settings.minMatchScore) { mutableFloatStateOf(settings.minMatchScore.toFloat()) }
 
+    var domain by remember(filterState.domain) { mutableStateOf(filterState.domain) }
+    var seniority by remember(filterState.seniority) { mutableStateOf(filterState.seniority) }
+    var source by remember(filterState.source) { mutableStateOf(filterState.source) }
+    var sortBy by remember(filterState.sortBy) { mutableStateOf(filterState.sortBy) }
+
     val quickCities = listOf("Bangalore", "Delhi", "Hyderabad", "Mumbai", "Pune", "Chennai", "Kolkata", "Chandigarh")
+    val domains = listOf("All", "AI / ML", "Android", "Backend", "Full-Stack", "Data", "DevOps")
+    val seniorities = listOf("All", "Internship", "Fresher", "Full-Time")
+    val sources = listOf("All", "LinkedIn", "Internshala", "Instahyre", "Wellfound", "YC", "Naukri", "Unstop", "ATS", "Remote")
+    val sorts = listOf("Best Match", "Newest", "Verified First")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -364,11 +394,104 @@ fun FilterSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Filter Radar & Locations",
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.textPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Filter & Sort Radar",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Reset All",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textSecondary,
+                    modifier = Modifier.clickable {
+                        domain = "All"
+                        seniority = "All"
+                        source = "All"
+                        sortBy = "Best Match"
+                        minScore = 0f
+                        includeRemote = true
+                        expandNearby = true
+                    }
+                )
+            }
+
+            ArchitecturalCard(contentPadding = 16.dp) {
+                SectionHeaderLabel("Sort By")
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    sorts.forEach { option ->
+                        val active = sortBy == option
+                        StatusPill(
+                            text = option,
+                            containerColor = if (active) colors.cta else colors.tile,
+                            contentColor = if (active) colors.ctaText else colors.textPrimary,
+                            modifier = Modifier.clickable { sortBy = option }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                SectionHeaderLabel("Domain")
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    domains.forEach { option ->
+                        val active = domain == option
+                        StatusPill(
+                            text = option,
+                            containerColor = if (active) colors.cta else colors.tile,
+                            contentColor = if (active) colors.ctaText else colors.textPrimary,
+                            modifier = Modifier.clickable { domain = option }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                SectionHeaderLabel("Type / Seniority")
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    seniorities.forEach { option ->
+                        val active = seniority == option
+                        StatusPill(
+                            text = option,
+                            containerColor = if (active) colors.cta else colors.tile,
+                            contentColor = if (active) colors.ctaText else colors.textPrimary,
+                            modifier = Modifier.clickable { seniority = option }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                SectionHeaderLabel("Source")
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    sources.forEach { option ->
+                        val active = source == option
+                        StatusPill(
+                            text = option,
+                            containerColor = if (active) colors.cta else colors.tile,
+                            contentColor = if (active) colors.ctaText else colors.textPrimary,
+                            modifier = Modifier.clickable { source = option }
+                        )
+                    }
+                }
+            }
 
             ArchitecturalCard(contentPadding = 16.dp) {
                 OutlinedTextField(
@@ -457,7 +580,20 @@ fun FilterSheet(
 
             PrimaryPillButton(
                 text = "Apply Filters",
-                onClick = { onApply(locationsInput.trim(), includeRemote, expandNearby, minScore.roundToInt()) },
+                onClick = {
+                    onApply(
+                        locationsInput.trim(),
+                        includeRemote,
+                        expandNearby,
+                        minScore.roundToInt(),
+                        JobFilterState(
+                            domain = domain,
+                            seniority = seniority,
+                            source = source,
+                            sortBy = sortBy
+                        )
+                    )
+                },
                 modifier = Modifier.fillMaxWidth()
             )
         }

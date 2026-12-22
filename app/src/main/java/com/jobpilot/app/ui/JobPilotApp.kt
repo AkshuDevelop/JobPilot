@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.jobpilot.app.automation.AssistantHelper
 import com.jobpilot.app.automation.EmailDraftBuilder
 import com.jobpilot.app.automation.EmailIntentHelper
 import com.jobpilot.app.core.AppContainer
@@ -48,8 +49,9 @@ import com.jobpilot.app.ui.screens.HomeScreen
 import com.jobpilot.app.ui.screens.ProfileScreen
 import com.jobpilot.app.ui.screens.ReferralsScreen
 import com.jobpilot.app.ui.sheets.ApiKeysSheet
-import com.jobpilot.app.ui.sheets.ChatHistorySheet
+import com.jobpilot.app.ui.sheets.AssistantSheet
 import com.jobpilot.app.ui.sheets.FilterSheet
+import com.jobpilot.app.ui.sheets.JobFilterState
 import com.jobpilot.app.ui.sheets.PastePostSheet
 import com.jobpilot.app.ui.sheets.ReferralFinderSheet
 import com.jobpilot.app.ui.sheets.ReferralReviewSheet
@@ -123,7 +125,8 @@ fun JobPilotApp(container: AppContainer) {
     var showApiKeysSheet by remember { mutableStateOf(false) }
     var showPastePostSheet by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
-    var showChatHistorySheet by remember { mutableStateOf(false) }
+    var showAssistantSheet by remember { mutableStateOf(false) }
+    var filterState by remember { mutableStateOf(JobFilterState()) }
     var previewItem by remember { mutableStateOf<JobWithApplication?>(null) }
     var smartApplyItem by remember { mutableStateOf<JobWithApplication?>(null) }
     var referralFinderJob by remember { mutableStateOf<JobEntity?>(null) }
@@ -211,6 +214,30 @@ fun JobPilotApp(container: AppContainer) {
         }
     }
 
+    val sendAssistantMessage: (String) -> Unit = { text ->
+        if (!isSendingChat && text.isNotBlank()) {
+            isSendingChat = true
+            scope.launch {
+                container.repository.addChatMessage("USER", text)
+                val liveContext = AssistantHelper.buildLiveContextSummary(
+                    jobs = jobsWithApps,
+                    resume = resumeProfile,
+                    settings = settings
+                )
+                val reply = container.geminiClient.chatWithAssistant(text, liveContext)
+                    .getOrElse {
+                        AssistantHelper.buildLocalCategorizedReply(
+                            userPrompt = text,
+                            jobs = jobsWithApps,
+                            resume = resumeProfile
+                        )
+                    }
+                container.repository.addChatMessage("ASSISTANT", reply)
+                isSendingChat = false
+            }
+        }
+    }
+
     JobPilotTheme(appearanceMode = settings.appearanceMode) {
         Box(
             modifier = Modifier
@@ -227,6 +254,7 @@ fun JobPilotApp(container: AppContainer) {
                     AppTab.HOME -> HomeScreen(
                         jobs = jobsWithApps,
                         settings = settings,
+                        filterState = filterState,
                         keyVaultStatus = keyVaultStatus,
                         chatCount = chatMessages.size,
                         isScanning = isScanning,
@@ -266,26 +294,10 @@ fun JobPilotApp(container: AppContainer) {
                         onOpenPastePost = { showPastePostSheet = true },
                         onOpenFilters = { showFilterSheet = true },
                         onOpenSetupKeys = { showApiKeysSheet = true },
-                        onOpenChatHistory = { showChatHistorySheet = true },
+                        onOpenChatHistory = { showAssistantSheet = true },
                         onSendChat = { text ->
-                            if (!isSendingChat) {
-                                isSendingChat = true
-                                scope.launch {
-                                    container.repository.addChatMessage("USER", text)
-                                    val summary = "Scanned: ${stats.jobsScanned}, Ready: ${stats.readyToSend}, Sent: ${stats.applicationsSent}, Daily cap: ${stats.emailsSentToday}/${stats.dailyEmailCap}."
-                                    container.geminiClient.chatWithAssistant(text, summary)
-                                        .onSuccess { reply ->
-                                            container.repository.addChatMessage("ASSISTANT", reply)
-                                            showChatHistorySheet = true
-                                        }
-                                        .onFailure { err ->
-                                            val fallback = err.message ?: "Add your Gemini API Key in Profile to chat."
-                                            container.repository.addChatMessage("ASSISTANT", fallback)
-                                            showToast(fallback)
-                                        }
-                                    isSendingChat = false
-                                }
-                            }
+                            showAssistantSheet = true
+                            sendAssistantMessage(text)
                         },
                         onSmartApplyJob = { item ->
                             smartApplyItem = item
@@ -319,6 +331,12 @@ fun JobPilotApp(container: AppContainer) {
                             scope.launch {
                                 container.repository.toggleJobSaved(item.job.id)
                             }
+                        },
+                        onDeleteJob = { item ->
+                            scope.launch {
+                                container.repository.deleteJob(item.job.id)
+                                showToast("Removed ${item.job.title}")
+                            }
                         }
                     )
 
@@ -340,6 +358,17 @@ fun JobPilotApp(container: AppContainer) {
                             scope.launch {
                                 container.repository.updateApplicationStage(item.job.id, stage)
                                 showToast("Moved to ${stage.name.lowercase().replaceFirstChar { it.uppercase() }}")
+                            }
+                        },
+                        onDeleteApplication = { item ->
+                            scope.launch {
+                                val appId = item.application?.id
+                                if (appId != null) {
+                                    container.repository.deleteApplication(appId)
+                                } else {
+                                    container.repository.deleteApplicationByJobId(item.job.id)
+                                }
+                                showToast("Removed ${item.job.title}")
                             }
                         },
                         onGoHome = { selectedTab = AppTab.HOME }
@@ -637,8 +666,10 @@ fun JobPilotApp(container: AppContainer) {
         if (showFilterSheet) {
             FilterSheet(
                 settings = settings,
+                filterState = filterState,
                 onDismiss = { showFilterSheet = false },
-                onApply = { preferredLocations, includeRemote, expandNearby, minScore ->
+                onApply = { preferredLocations, includeRemote, expandNearby, minScore, newFilterState ->
+                    filterState = newFilterState
                     scope.launch {
                         container.preferences.setPreferredLocations(preferredLocations)
                         container.preferences.setIncludeRemote(includeRemote)
@@ -650,10 +681,13 @@ fun JobPilotApp(container: AppContainer) {
             )
         }
 
-        if (showChatHistorySheet) {
-            ChatHistorySheet(
+        if (showAssistantSheet) {
+            AssistantSheet(
                 messages = chatMessages,
-                onDismiss = { showChatHistorySheet = false },
+                jobCount = jobsWithApps.size,
+                isSending = isSendingChat,
+                onDismiss = { showAssistantSheet = false },
+                onSend = sendAssistantMessage,
                 onClearHistory = {
                     scope.launch {
                         container.repository.clearChatHistory()

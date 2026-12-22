@@ -24,6 +24,28 @@ object JobValidityChecker {
             "MLM / commission-only bait language"
     )
 
+    private val NON_TECH_EXCLUSIONS: List<String> = listOf(
+        "head of marketing", "marketing manager", "growth marketing", "digital marketing",
+        "communications", "public relations", "pr manager",
+        "sales executive", "account executive", "sales manager", "business development",
+        "hr manager", "human resources", "people ops", "people operations",
+        "recruiter", "talent acquisition",
+        "legal counsel", "attorney", "lawyer",
+        "finance manager", "accountant", "accounting", "payroll",
+        "event manager", "social media manager", "content writer", "copywriter",
+        "customer support", "office manager", "facilities", "bookkeeper"
+    )
+
+    private val EXECUTIVE_TITLE_REGEX = Regex(
+        "\\b(vp|vice president|chief|cxo|cto|cfo|cmo|coo|director|head of|svp|evp)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val SENIOR_IC_REGEX = Regex(
+        "\\b(principal|staff engineer|distinguished)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     private val SHORTENER_REGEX = Regex(
         "https?://(bit\\.ly|tinyurl\\.com|t\\.co|shorturl\\.at|rb\\.gy|is\\.gd|cutt\\.ly)/",
         RegexOption.IGNORE_CASE
@@ -40,10 +62,12 @@ object JobValidityChecker {
         "myworkdayjobs.com",
         "workday",
         "wellfound.com",
+        "workatastartup.com",
         "linkedin.com",
         "internshala.com",
         "naukri.com",
         "instahyre.com",
+        "unstop.com",
         "remotive.com",
         "arbeitnow.com",
         "jobicy.com",
@@ -57,6 +81,65 @@ object JobValidityChecker {
         "full", "time", "part", "remote", "hybrid", "india", "good", "strong", "ability",
         "skills", "required", "preferred", "responsibilities", "qualifications"
     )
+
+    /**
+     * Deterministic gate blocking non-tech / executive mismatches (e.g. "Head of Marketing
+     * and Communications") unless that keyword is explicitly requested in [targetRoles].
+     */
+    fun isRelevantToTargetRoles(
+        title: String,
+        description: String = "",
+        targetRoles: List<String> = emptyList()
+    ): Boolean {
+        val titleLower = title.lowercase(Locale.US).trim()
+        if (titleLower.isBlank()) return false
+
+        val rolesLower = targetRoles.map { it.lowercase(Locale.US).trim() }.filter { it.isNotBlank() }
+        val wantsExecutiveOrNonTech = { term: String ->
+            rolesLower.any { role -> role.contains(term) }
+        }
+
+        // Hard-exclude non-tech / executive mismatches unless explicitly in user's target roles
+        for (term in NON_TECH_EXCLUSIONS) {
+            if (term in titleLower && !wantsExecutiveOrNonTech(term)) {
+                return false
+            }
+        }
+
+        val seekingEarlyCareer = rolesLower.any { role ->
+            "intern" in role || "fresher" in role || "junior" in role || "sde" in role || "entry" in role
+        }
+        if (seekingEarlyCareer && EXECUTIVE_TITLE_REGEX.containsMatchIn(titleLower)) {
+            val explicitlyWanted = rolesLower.any { role ->
+                EXECUTIVE_TITLE_REGEX.containsMatchIn(role)
+            }
+            if (!explicitlyWanted) return false
+        }
+
+        if (rolesLower.isEmpty()) return true
+
+        val roleTokens = rolesLower.flatMap { tokenize(it) }.toSet()
+        if (roleTokens.isEmpty()) return true
+
+        val haystackLower = "$titleLower ${description.take(400).lowercase(Locale.US)}"
+        val titleMatches = roleTokens.any { token ->
+            Regex("\\b${Regex.escape(token)}\\b").containsMatchIn(titleLower)
+        }
+        if (titleMatches) return true
+
+        // Fallback: allow generic tech engineering titles when the user targets software/dev roles
+        val coreTechTitle = Regex(
+            "\\b(software|engineer|developer|android|kotlin|backend|frontend|full[- ]?stack|machine learning|ml|ai|llm|genai|data scientist|data engineer|python|devops|sre|sde|research|intern)\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(titleLower)
+        if (coreTechTitle) return true
+
+        // Otherwise require at least 2 role token matches in the snippet/description
+        val descHits = roleTokens.count { token ->
+            Regex("\\b${Regex.escape(token)}\\b").containsMatchIn(haystackLower)
+        }
+        return descHits >= 2
+    }
 
     fun evaluate(
         title: String,
@@ -119,7 +202,7 @@ object JobValidityChecker {
             else -> JobValidityStatus.CAUTION.name
         }
 
-        // Baseline match score (0..100)
+        // Baseline match score (0..100) heavily driven by role relevance + resume skill overlap
         val (score, rationale) = computeMatchScore(
             title = title,
             description = description,
@@ -157,26 +240,53 @@ object JobValidityChecker {
         validityStatus: String,
         redFlagsCount: Int
     ): Pair<Int, String> {
-        var score = 38
+        val titleLower = title.lowercase(Locale.US)
+        val rolesLower = targetRoles.map { it.lowercase(Locale.US).trim() }.filter { it.isNotBlank() }
+        val roleRelevant = isRelevantToTargetRoles(title, description, targetRoles)
+
+        var score = if (roleRelevant) 36 else 18
         val reasons = mutableListOf<String>()
 
-        // 1. Target role title alignment (up to +26)
-        val titleLower = title.lowercase(Locale.US)
-        val roleTokens = targetRoles
-            .flatMap { tokenize(it) }
-            .toSet()
+        if (!roleRelevant) {
+            reasons.add("Outside target role focus")
+        }
 
+        // 1. Target role title alignment (dominant weight: up to +32)
+        val roleTokens = rolesLower.flatMap { tokenize(it) }.toSet()
         if (roleTokens.isNotEmpty()) {
-            val titleMatches = roleTokens.count { it in titleLower }
-            val descMatches = roleTokens.count { it in lowerText }
-            val roleBoost = (titleMatches * 9 + descMatches * 2).coerceAtMost(26)
+            val exactRolePhrase = rolesLower.any { it.length >= 4 && it in titleLower }
+            val titleMatches = roleTokens.count { token ->
+                Regex("\\b${Regex.escape(token)}\\b").containsMatchIn(titleLower)
+            }
+            val descMatches = roleTokens.count { token ->
+                Regex("\\b${Regex.escape(token)}\\b").containsMatchIn(lowerText)
+            }
+            val roleBoost = ((if (exactRolePhrase) 14 else 0) + titleMatches * 8 + descMatches * 2)
+                .coerceAtMost(32)
             if (roleBoost > 0) {
                 score += roleBoost
-                if (titleMatches > 0) reasons.add("Matches target role")
+                if (titleMatches > 0 || exactRolePhrase) reasons.add("Strong role match")
             }
         }
 
-        // 2. Resume keyword overlap (up to +24)
+        // 2. Seniority penalty for early-career targets
+        val seekingEarlyCareer = rolesLower.any {
+            "intern" in it || "fresher" in it || "junior" in it || "sde" in it
+        }
+        if (seekingEarlyCareer) {
+            when {
+                EXECUTIVE_TITLE_REGEX.containsMatchIn(titleLower) -> {
+                    score -= 32
+                    reasons.add("Executive seniority mismatch")
+                }
+                SENIOR_IC_REGEX.containsMatchIn(titleLower) -> {
+                    score -= 18
+                    reasons.add("Principal/Staff seniority")
+                }
+            }
+        }
+
+        // 3. Resume keyword overlap (up to +26)
         val resumeText = buildString {
             if (resume != null) {
                 append(resume.rawText)
@@ -188,30 +298,30 @@ object JobValidityChecker {
         if (resumeKeywords.isNotEmpty()) {
             val hits = resumeKeywords.count { kw -> kw in lowerText }
             val ratio = hits.toDouble() / minOf(resumeKeywords.size, 12).coerceAtLeast(1)
-            val resumeBoost = (ratio * 24).toInt().coerceIn(0, 24)
+            val resumeBoost = (ratio * 26).toInt().coerceIn(0, 26)
             score += resumeBoost
-            if (hits >= 3) reasons.add("$hits resume keyword matches")
+            if (hits >= 3) reasons.add("$hits resume skill matches")
         }
 
-        // 3. Location / Remote fit (up to +12)
+        // 4. Location / Remote fit (up to +10)
         val expandedPref = if (preferredLocations.isNotEmpty()) {
             LocationClusterHelper.expandLocations(preferredLocations.joinToString(","), expandNearby)
         } else {
             emptyList()
         }
         if (LocationClusterHelper.matchesUserLocations(location, isRemote, expandedPref, includeRemote)) {
-            score += 12
+            score += 10
             reasons.add(if (isRemote && includeRemote) "Remote friendly" else "Preferred location")
         }
 
-        // 4. Validity penalty/bonus
+        // 5. Validity penalty/bonus
         when (validityStatus) {
             JobValidityStatus.VERIFIED.name -> score += 4
             JobValidityStatus.LIKELY_SCAM.name -> score -= 35
             else -> score -= (redFlagsCount * 6)
         }
 
-        val finalScore = score.coerceIn(5, 98)
+        val cappedScore = if (!roleRelevant) score.coerceIn(5, 34) else score.coerceIn(5, 98)
         val rationale = if (reasons.isNotEmpty()) {
             reasons.joinToString(" · ")
         } else {
@@ -221,7 +331,7 @@ object JobValidityChecker {
                 else -> "Baseline heuristic score"
             }
         }
-        return finalScore to rationale
+        return cappedScore to rationale
     }
 
     private fun tokenize(text: String): List<String> {

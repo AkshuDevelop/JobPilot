@@ -276,6 +276,7 @@ fun ProfileScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
+                        var showOAuthGuide by remember { mutableStateOf(false) }
                         Text(
                             text = "GMAIL NOT CONNECTED",
                             style = MaterialTheme.typography.labelSmall,
@@ -292,20 +293,33 @@ fun ProfileScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.amber
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Register package + SHA-1 in Google Cloud Console (Android OAuth Client + Gmail API) to fix DEVELOPER_ERROR 10.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.amber.copy(alpha = 0.9f)
+                            text = if (showOAuthGuide) "Hide 3-step setup guide" else "Show 3-step setup guide",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.amber,
+                            modifier = Modifier.clickable { showOAuthGuide = !showOAuthGuide }
                         )
+                        if (showOAuthGuide) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "1. Copy package com.jobpilot.app and SHA-1 below.\n2. Google Cloud Console → APIs & Services → enable Gmail API → Credentials → Create OAuth client ID (Android) with package + SHA-1.\n3. Wait 2–5 min and tap Connect Gmail — or use Open in Gmail App immediately (attaches tailored PDF with zero setup).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.amber.copy(alpha = 0.92f)
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SecondaryPillButton(
-                                text = "Connect Gmail",
-                                onClick = onConnectOrDisconnectGmail,
+                                text = "Copy Pkg",
+                                leadingIcon = Icons.Outlined.ContentCopy,
+                                onClick = {
+                                    clipboard.setText(AnnotatedString("com.jobpilot.app"))
+                                    onCopySha1Feedback()
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                             if (appSigningSha1.isNotBlank()) {
@@ -320,6 +334,12 @@ fun ProfileScreen(
                                 )
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryPillButton(
+                            text = "Connect Gmail",
+                            onClick = onConnectOrDisconnectGmail,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }

@@ -51,10 +51,67 @@ class AtsPdfBuilder(private val context: Context) {
         var itemGapPt = DEFAULT_ITEM_GAP_PT
         var lineSpacingFactor = DEFAULT_LINE_SPACING
 
-        // Measure and trim in exact order until content fits cleanly on 1 page
+        // Measure first with compact single-page spacing (10 pt body / 36 pt margin floor)
+        // so up to 4 projects and 3 bullets/item fit naturally BEFORE dropping anything.
         var fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
 
-        // Trim Step 1: Drop weakest trailing project/experience bullets beyond 2
+        // Trim Step 0: If slightly overflowing default spacing, tighten vertical spacing first (never below 10pt / 36pt floor)
+        if (fitResult.totalHeight > fitResult.maxContentHeight) {
+            sectionGapPt = TIGHT_SECTION_GAP_PT
+            itemGapPt = TIGHT_ITEM_GAP_PT
+            lineSpacingFactor = TIGHT_LINE_SPACING
+            marginPt = MIN_MARGIN_PT
+            fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
+            if (fitResult.totalHeight <= fitResult.maxContentHeight) {
+                trimLog += "Used compact section spacing (0.5 in margins, 10 pt body) to keep all projects & bullets."
+            }
+        }
+
+        // Trim Step 1: Drop optional Summary before touching technical projects/experience
+        if (fitResult.totalHeight > fitResult.maxContentHeight && working.summary.isNotBlank()) {
+            working = working.copy(summary = "")
+            trimLog += "Dropped optional Summary section to preserve technical projects & experience."
+            fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
+        }
+
+        // Trim Step 2: Only if still overflowing, cap bullets beyond 3 per project/experience first
+        if (fitResult.totalHeight > fitResult.maxContentHeight) {
+            var trimmedBullets = 0
+            working = working.copy(
+                projects = working.projects.map { proj ->
+                    if (proj.bullets.size > 3) {
+                        trimmedBullets += proj.bullets.size - 3
+                        proj.copy(bullets = proj.bullets.take(3))
+                    } else proj
+                },
+                experiences = working.experiences.map { exp ->
+                    if (exp.bullets.size > 3) {
+                        trimmedBullets += exp.bullets.size - 3
+                        exp.copy(bullets = exp.bullets.take(3))
+                    } else exp
+                }
+            )
+            if (trimmedBullets > 0) {
+                trimLog += "Trimmed $trimmedBullets trailing bullet(s) beyond 3 per role/project."
+            }
+            fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
+        }
+
+        // Trim Step 3: Drop extra projects beyond top 4, then top 3, then top 2 only if still overflowing
+        if (fitResult.totalHeight > fitResult.maxContentHeight && working.projects.size > 4) {
+            val dropped = working.projects.size - 4
+            working = working.copy(projects = working.projects.take(4))
+            trimLog += "Dropped $dropped extra project(s) beyond top 4."
+            fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
+        }
+        if (fitResult.totalHeight > fitResult.maxContentHeight && working.projects.size > 3) {
+            val dropped = working.projects.size - 3
+            working = working.copy(projects = working.projects.take(3))
+            trimLog += "Dropped $dropped extra project(s) beyond top 3."
+            fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
+        }
+
+        // Trim Step 4: Drop trailing bullets beyond 2 only if still overflowing
         if (fitResult.totalHeight > fitResult.maxContentHeight) {
             var trimmedBullets = 0
             working = working.copy(
@@ -72,45 +129,22 @@ class AtsPdfBuilder(private val context: Context) {
                 }
             )
             if (trimmedBullets > 0) {
-                trimLog += "Trimmed $trimmedBullets trailing bullet(s) beyond 2 per role/project."
+                trimLog += "Trimmed $trimmedBullets trailing bullet(s) beyond 2 per role/project to fit 1 page."
             }
             fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
         }
 
-        // Trim Step 2: Drop extra projects beyond top 3, then top 2 if still overflowing
-        if (fitResult.totalHeight > fitResult.maxContentHeight && working.projects.size > 3) {
-            val dropped = working.projects.size - 3
-            working = working.copy(projects = working.projects.take(3))
-            trimLog += "Dropped $dropped extra project(s) beyond top 3."
-            fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
-        }
+        // Trim Step 5: Drop extra projects beyond top 2, then optional Certifications
         if (fitResult.totalHeight > fitResult.maxContentHeight && working.projects.size > 2) {
             val dropped = working.projects.size - 2
             working = working.copy(projects = working.projects.take(2))
             trimLog += "Dropped $dropped lower-priority project(s) to keep top 2."
             fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
         }
-
-        // Trim Step 3: Drop optional Summary and Certifications
-        if (fitResult.totalHeight > fitResult.maxContentHeight && working.summary.isNotBlank()) {
-            working = working.copy(summary = "")
-            trimLog += "Dropped optional Summary section to preserve 1-page fit."
-            fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
-        }
         if (fitResult.totalHeight > fitResult.maxContentHeight && working.certifications.isNotEmpty()) {
             val count = working.certifications.size
             working = working.copy(certifications = emptyList())
             trimLog += "Dropped $count optional certification item(s) to preserve 1-page fit."
-            fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
-        }
-
-        // Trim Step 4: Tighten vertical section spacing & margin down to hard floor (NEVER below 10 pt body / 36 pt margin!)
-        if (fitResult.totalHeight > fitResult.maxContentHeight) {
-            sectionGapPt = TIGHT_SECTION_GAP_PT
-            itemGapPt = TIGHT_ITEM_GAP_PT
-            lineSpacingFactor = TIGHT_LINE_SPACING
-            marginPt = MIN_MARGIN_PT
-            trimLog += "Tightened section spacing and margins to 0.5 in (36 pt) floor while keeping 10 pt body font."
             fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
         }
 
@@ -542,15 +576,15 @@ class AtsPdfBuilder(private val context: Context) {
         const val PAGE_WIDTH_PT = 612
         const val PAGE_HEIGHT_PT = 792
         const val MIN_MARGIN_PT = 36f // 0.5 inch hard floor
-        const val DEFAULT_MARGIN_PT = 40f // ~0.55 inch
+        const val DEFAULT_MARGIN_PT = 36f // Crisp 0.5 in margin floor to preserve full project depth
         const val BODY_PT = 10f // 10 pt hard floor
         const val HEADING_PT = 11.5f
         const val NAME_PT = 16.5f
-        private const val DEFAULT_SECTION_GAP_PT = 9f
-        private const val TIGHT_SECTION_GAP_PT = 5.5f
-        private const val DEFAULT_ITEM_GAP_PT = 4.5f
-        private const val TIGHT_ITEM_GAP_PT = 2.5f
-        private const val DEFAULT_LINE_SPACING = 1.24f
-        private const val TIGHT_LINE_SPACING = 1.14f
+        private const val DEFAULT_SECTION_GAP_PT = 7f
+        private const val TIGHT_SECTION_GAP_PT = 4.5f
+        private const val DEFAULT_ITEM_GAP_PT = 3.5f
+        private const val TIGHT_ITEM_GAP_PT = 2.0f
+        private const val DEFAULT_LINE_SPACING = 1.16f
+        private const val TIGHT_LINE_SPACING = 1.10f
     }
 }

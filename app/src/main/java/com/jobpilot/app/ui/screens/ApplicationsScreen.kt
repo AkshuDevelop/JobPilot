@@ -47,6 +47,7 @@ import com.jobpilot.app.ui.components.EmptyStateCard
 import com.jobpilot.app.ui.components.MatchScorePill
 import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
+import com.jobpilot.app.ui.components.SwipeToDeleteCard
 import com.jobpilot.app.ui.theme.JobPilotTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -61,6 +62,7 @@ fun ApplicationsScreen(
     onSendEmail: (JobWithApplication) -> Unit,
     onOpenSmartApply: (JobWithApplication) -> Unit,
     onMoveStage: (JobWithApplication, JobStage) -> Unit,
+    onDeleteApplication: (JobWithApplication) -> Unit,
     onGoHome: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -138,6 +140,7 @@ fun ApplicationsScreen(
                 Spacer(Modifier.height(14.dp))
                 SegmentedPillControl(
                     options = labels,
+                    badges = listOf(readyCount, progressCount, sentCount),
                     selectedIndex = selectedSegment,
                     onSelect = { selectedSegment = it }
                 )
@@ -174,14 +177,18 @@ fun ApplicationsScreen(
                 items = visibleItems,
                 key = { it.application?.id ?: it.job.id }
             ) { item ->
-                ApplicationCard(
-                    item = item,
-                    isSending = sendingApplicationId == item.application?.id,
-                    onPreviewPdf = { onPreviewPdf(item) },
-                    onSendEmail = { onSendEmail(item) },
-                    onOpenSmartApply = { onOpenSmartApply(item) },
-                    onMoveStage = { stage -> onMoveStage(item, stage) }
-                )
+                SwipeToDeleteCard(
+                    onDelete = { onDeleteApplication(item) }
+                ) {
+                    ApplicationCard(
+                        item = item,
+                        isSending = sendingApplicationId == item.application?.id,
+                        onPreviewPdf = { onPreviewPdf(item) },
+                        onSendEmail = { onSendEmail(item) },
+                        onOpenSmartApply = { onOpenSmartApply(item) },
+                        onMoveStage = { stage -> onMoveStage(item, stage) }
+                    )
+                }
             }
         }
     }

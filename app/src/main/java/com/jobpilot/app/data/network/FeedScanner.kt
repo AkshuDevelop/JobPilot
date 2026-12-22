@@ -1,6 +1,7 @@
 package com.jobpilot.app.data.network
 
 import com.jobpilot.app.data.model.DiscoveredJob
+import com.jobpilot.app.data.model.JobValidityChecker
 import com.jobpilot.app.data.model.LocationClusterHelper
 import com.jobpilot.app.data.model.ReferralCandidate
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +91,9 @@ class FeedScanner(
         }
 
         allJobs
+            .filter { job ->
+                JobValidityChecker.isRelevantToTargetRoles(job.title, job.description, targetRoles)
+            }
             .filter { job ->
                 !isForeignRestrictedJob(job.location, job.description, expandedPreferred)
             }
@@ -313,8 +317,10 @@ class FeedScanner(
         val locClause = locTerms.joinToString(" OR ")
 
         val queries = listOf(
+            "site:workatastartup.com ($roleClause) ($locClause)",
             "site:linkedin.com/jobs ($roleClause) ($locClause)",
             "site:internshala.com ($roleClause) ($locClause)",
+            "site:instahyre.com ($roleClause) ($locClause)",
             "site:wellfound.com ($roleClause) ($locClause)",
             "site:naukri.com ($roleClause) ($locClause)",
             "site:unstop.com ($roleClause) ($locClause)"
@@ -645,9 +651,11 @@ class FeedScanner(
     private fun inferSourceFromUrl(url: String): String {
         val lower = url.lowercase(Locale.US)
         return when {
+            "workatastartup.com" in lower -> "YC"
             "linkedin.com/jobs" in lower -> "LinkedIn Jobs"
             "linkedin.com/posts" in lower -> "LinkedIn Post"
             "internshala.com" in lower -> "Internshala"
+            "instahyre.com" in lower -> "Instahyre"
             "wellfound.com" in lower -> "Wellfound"
             "naukri.com" in lower -> "Naukri"
             "unstop.com" in lower -> "Unstop"
@@ -661,7 +669,7 @@ class FeedScanner(
     private fun cleanWebJobTitle(rawTitle: String): String {
         return rawTitle
             .replace(
-                Regex("\\s*[|\\-–—]\\s*(LinkedIn|Internshala|Wellfound|Naukri|Unstop|Greenhouse|Lever|Ashby).*$", RegexOption.IGNORE_CASE),
+                Regex("\\s*[|\\-–—]\\s*(LinkedIn|Internshala|Instahyre|Wellfound|Naukri|Unstop|Work at a Startup|Y Combinator|Greenhouse|Lever|Ashby).*$", RegexOption.IGNORE_CASE),
                 ""
             )
             .trim()

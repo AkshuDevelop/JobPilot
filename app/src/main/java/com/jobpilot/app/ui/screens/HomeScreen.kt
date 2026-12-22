@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -76,7 +78,9 @@ import com.jobpilot.app.ui.components.MatchScorePill
 import com.jobpilot.app.ui.components.RedFlagPill
 import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
+import com.jobpilot.app.ui.components.SwipeToDeleteCard
 import com.jobpilot.app.ui.components.ValidityPill
+import com.jobpilot.app.ui.sheets.JobFilterState
 import com.jobpilot.app.ui.theme.JobPilotTheme
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -86,6 +90,7 @@ import kotlinx.serialization.json.jsonPrimitive
 fun HomeScreen(
     jobs: List<JobWithApplication>,
     settings: UserSettings,
+    filterState: JobFilterState,
     keyVaultStatus: KeyVaultStatus,
     chatCount: Int,
     isScanning: Boolean,
@@ -103,6 +108,7 @@ fun HomeScreen(
     onFindReferral: (JobWithApplication) -> Unit,
     onOpenLink: (JobWithApplication) -> Unit,
     onToggleSaveJob: (JobWithApplication) -> Unit,
+    onDeleteJob: (JobWithApplication) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = JobPilotTheme.colors
@@ -119,9 +125,12 @@ fun HomeScreen(
         jobs.count { it.job.validityStatus.equals(JobValidityStatus.VERIFIED.name, ignoreCase = true) }
     }
 
-    val filteredJobs = remember(jobs, searchQuery, selectedSegment, expandedLocations, settings.includeRemote, settings.minMatchScore) {
-        jobs.filter { item ->
+    val filteredJobs = remember(jobs, searchQuery, selectedSegment, expandedLocations, settings.includeRemote, settings.minMatchScore, filterState) {
+        val base = jobs.filter { item ->
             val job = item.job
+            val text = "${job.title} ${job.description}".lowercase()
+            val src = "${job.source} ${job.url}".lowercase()
+
             val matchesSegment = when (selectedSegment) {
                 1 -> job.isSaved
                 2 -> job.validityStatus.equals(JobValidityStatus.VERIFIED.name, ignoreCase = true)
@@ -133,7 +142,7 @@ fun HomeScreen(
                 job.location.contains(searchQuery, ignoreCase = true) ||
                 job.source.contains(searchQuery, ignoreCase = true)
             val matchesLocation = if (selectedSegment == 1) {
-                true // Always show saved jobs regardless of location filter
+                true
             } else {
                 LocationClusterHelper.matchesUserLocations(
                     location = job.location,
@@ -142,15 +151,56 @@ fun HomeScreen(
                     includeRemote = settings.includeRemote
                 )
             }
+            val matchesDomain = when (filterState.domain) {
+                "All" -> true
+                "AI / ML" -> listOf("ai", "ml", "machine learning", "llm", "genai", "nlp", "deep learning").any { text.contains(it) }
+                "Android" -> listOf("android", "kotlin", "compose", "mobile").any { text.contains(it) }
+                "Backend" -> listOf("backend", "back-end", "api", "spring", "node", "golang", "django", "fastapi").any { text.contains(it) }
+                "Full-Stack" -> listOf("full-stack", "fullstack", "full stack", "react", "next.js", "typescript").any { text.contains(it) }
+                "Data" -> listOf("data scientist", "data science", "data engineer", "analytics", "sql").any { text.contains(it) }
+                "DevOps" -> listOf("devops", "sre", "kubernetes", "docker", "cloud", "terraform").any { text.contains(it) }
+                else -> true
+            }
+            val matchesSeniority = when (filterState.seniority) {
+                "All" -> true
+                "Internship" -> listOf("intern", "internship", "trainee").any { text.contains(it) }
+                "Fresher" -> listOf("fresher", "new grad", "graduate", "junior", "entry level", "0-1").any { text.contains(it) }
+                "Full-Time" -> !job.title.contains("intern", ignoreCase = true)
+                else -> true
+            }
+            val matchesSource = when (filterState.source) {
+                "All" -> true
+                "LinkedIn" -> src.contains("linkedin")
+                "Internshala" -> src.contains("internshala")
+                "Instahyre" -> src.contains("instahyre")
+                "Wellfound" -> src.contains("wellfound")
+                "YC" -> src.contains("workatastartup") || src.contains("y combinator") || src.contains("yc")
+                "Naukri" -> src.contains("naukri")
+                "Unstop" -> src.contains("unstop")
+                "ATS" -> listOf("greenhouse", "lever", "ashby", "workday").any { src.contains(it) }
+                "Remote" -> job.isRemote || listOf("remotive", "jobicy", "remoteok").any { src.contains(it) }
+                else -> true
+            }
             val matchesScore = if (selectedSegment == 1) true else job.matchScore < 0 || job.matchScore >= settings.minMatchScore
-            matchesSegment && matchesQuery && matchesLocation && matchesScore
+            matchesSegment && matchesQuery && matchesLocation && matchesDomain && matchesSeniority && matchesSource && matchesScore
+        }
+
+        when (filterState.sortBy) {
+            "Newest" -> base.sortedByDescending { it.job.createdAt }
+            "Verified First" -> base.sortedWith(
+                compareByDescending<JobWithApplication> {
+                    when (it.job.validityStatus.uppercase()) {
+                        "VERIFIED" -> 2
+                        "CAUTION" -> 1
+                        else -> 0
+                    }
+                }.thenByDescending { it.job.matchScore }
+            )
+            else -> base.sortedByDescending { it.job.matchScore }
         }
     }
 
-    val activeFilterCount = listOf(
-        settings.preferredLocations.isNotBlank(),
-        settings.minMatchScore > 0
-    ).count { it }
+    val activeFilterCount = filterState.activeCount() + if (settings.minMatchScore > 0) 1 else 0
 
     Box(
         modifier = modifier
@@ -318,14 +368,18 @@ fun HomeScreen(
                     items = filteredJobs,
                     key = { it.job.id }
                 ) { item ->
-                    JobDiscoveryCard(
-                        item = item,
-                        isTailoring = tailoringJobId == item.job.id,
-                        onSmartApply = { onSmartApplyJob(item) },
-                        onFindReferral = { onFindReferral(item) },
-                        onOpenLink = { onOpenLink(item) },
-                        onToggleSave = { onToggleSaveJob(item) }
-                    )
+                    SwipeToDeleteCard(
+                        onDelete = { onDeleteJob(item) }
+                    ) {
+                        JobDiscoveryCard(
+                            item = item,
+                            isTailoring = tailoringJobId == item.job.id,
+                            onSmartApply = { onSmartApplyJob(item) },
+                            onFindReferral = { onFindReferral(item) },
+                            onOpenLink = { onOpenLink(item) },
+                            onToggleSave = { onToggleSaveJob(item) }
+                        )
+                    }
                 }
             }
         }
@@ -347,6 +401,7 @@ fun HomeScreen(
             },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .imePadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = 92.dp)
         )
     }
@@ -428,18 +483,44 @@ private fun HomeTopBar(
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(CircleShape)
-                    .background(if (activeFilterCount > 0) colors.cta else colors.glassPill)
-                    .border(0.75.dp, colors.borderHairline, CircleShape)
                     .clickable(onClick = onOpenFilters),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Tune,
-                    contentDescription = "Filters",
-                    tint = if (activeFilterCount > 0) colors.ctaText else colors.textPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (activeFilterCount > 0) colors.cta else colors.glassPill)
+                        .border(0.75.dp, colors.borderHairline, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = "Filters",
+                        tint = if (activeFilterCount > 0) colors.ctaText else colors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (activeFilterCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 3.dp, y = (-3).dp)
+                            .clip(CircleShape)
+                            .background(colors.emerald)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = activeFilterCount.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color.White
+                        )
+                    }
+                }
             }
         }
     }
