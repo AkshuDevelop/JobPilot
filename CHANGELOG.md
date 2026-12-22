@@ -2,6 +2,12 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.7.1] - 2026-12-22
+
+### Fixed
+- **Blank Tailored PDF Root Cause:** `TailoringPipeline` now passes the full `ResumeProfileEntity.rawText` directly into `GeminiClient.evaluateAndTailorJob(...)` as the authoritative source of real projects, experiences, skills, and education (preventing empty-body PDFs when the Master Resume was imported via zero-AI local regex in Onboarding).
+- **Blank PDF Guard:** Refuses to save a tailored PDF with empty `projects`, `experiences`, and `skillLines`, showing an actionable prompt instead of silently generating a header-only resume.
+
 ## [0.7.0] - 2026-12-22
 
 ### Fixed

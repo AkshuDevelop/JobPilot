@@ -89,20 +89,33 @@ class TailoringPipeline(
         // 1. Keyword benchmark (7-day Room cache first)
         val benchmark = keywordBenchmarker.benchmarkForRole(job.title, job.description)
 
-        // 2. Single structured Gemini evaluation + tailoring call (with retry/fallback + identity guard)
+        // 2. Single structured Gemini evaluation + tailoring call (with FULL rawText + retry/fallback + identity guard)
         val eval = geminiClient.evaluateAndTailorJob(
             job = job,
             masterResume = masterResume.copy(
                 fullName = if (realName != "Candidate") realName else masterResume.fullName,
                 email = realEmail
             ),
-            benchmarkContext = benchmark.contextText
+            benchmarkContext = benchmark.contextText,
+            masterResumeRawText = profileEntity.rawText
         ).getOrElse { return@withContext Result.failure(it) }
 
         val safeTailoredResume = eval.tailoredResume.copy(
             fullName = if (realName != "Candidate") realName else eval.tailoredResume.fullName,
             email = realEmail.ifBlank { eval.tailoredResume.email }
         )
+
+        // Guard against producing a blank PDF (header+education only) when rawText has real content
+        if (safeTailoredResume.projects.isEmpty() &&
+            safeTailoredResume.experiences.isEmpty() &&
+            safeTailoredResume.skillLines.isEmpty()
+        ) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    "Tailored resume came back without projects or skills. Re-upload your Master Resume PDF in Profile and try again."
+                )
+            )
+        }
 
         // 3. Build 1-page ATS-proof PDF on device
         val pdfResult = runCatching {

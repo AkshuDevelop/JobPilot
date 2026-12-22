@@ -162,7 +162,8 @@ class GeminiClient(
     suspend fun evaluateAndTailorJob(
         job: JobEntity,
         masterResume: ResumeProfileData,
-        benchmarkContext: String
+        benchmarkContext: String,
+        masterResumeRawText: String = ""
     ): Result<GeminiEvaluationResult> = withContext(Dispatchers.IO) {
         val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
         val realName = EmailDraftBuilder.resolveRealName(masterResume, "", keyVault.gmailAccountEmail)
@@ -191,6 +192,12 @@ class GeminiClient(
             appendLine()
             appendLine("=== CANDIDATE MASTER RESUME (JSON) ===")
             appendLine(masterJson.take(MAX_RESUME_CHARS))
+            if (masterResumeRawText.isNotBlank()) {
+                appendLine()
+                appendLine("=== CANDIDATE MASTER RESUME (FULL RAW TEXT — AUTHORITATIVE SOURCE OF PROJECTS, EXPERIENCE, SKILLS & EDUCATION) ===")
+                appendLine(masterResumeRawText.take(MAX_RESUME_CHARS))
+                appendLine("IMPORTANT: The JSON above may be partially populated when imported locally without AI. ALWAYS extract and tailor the candidate's REAL projects, experiences, categorized skills, summary, and education directly from BOTH the JSON and FULL RAW TEXT above. NEVER leave projects, skillLines, or experiences empty when real ones exist in the raw text!")
+            }
             appendLine()
             appendLine("=== REQUIRED JSON OUTPUT SCHEMA ===")
             appendLine(EVALUATION_JSON_SCHEMA)
