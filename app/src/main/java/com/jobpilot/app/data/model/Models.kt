@@ -71,6 +71,135 @@ enum class JobValidityStatus(val label: String) {
 }
 
 @Serializable
+enum class AiProviderType(val label: String) {
+    NVIDIA_NIM("NVIDIA NIM"),
+    GEMINI("Google Gemini");
+
+    companion object {
+        fun fromString(value: String?): AiProviderType {
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: NVIDIA_NIM
+        }
+    }
+}
+
+@Serializable
+enum class PortalType(
+    val label: String,
+    val loginUrl: String,
+    val cookieDomains: List<String>,
+    val authCookieNames: List<String>
+) {
+    LINKEDIN(
+        label = "LinkedIn",
+        loginUrl = "https://www.linkedin.com/login",
+        cookieDomains = listOf("https://www.linkedin.com", "https://linkedin.com"),
+        authCookieNames = listOf("li_at")
+    ),
+    INTERNSHALA(
+        label = "Internshala",
+        loginUrl = "https://internshala.com/login/student",
+        cookieDomains = listOf("https://internshala.com"),
+        authCookieNames = listOf("PHPSESSID", "is_logged_in", "l")
+    ),
+    NAUKRI(
+        label = "Naukri",
+        loginUrl = "https://www.naukri.com/nlogin/login",
+        cookieDomains = listOf("https://www.naukri.com", "https://naukri.com"),
+        authCookieNames = listOf("nauk_at", "MYNAUKRI")
+    ),
+    WELLFOUND(
+        label = "Wellfound",
+        loginUrl = "https://wellfound.com/login",
+        cookieDomains = listOf("https://wellfound.com"),
+        authCookieNames = listOf("_wellfound_session", "remember_user_token")
+    ),
+    INSTAHYRE(
+        label = "Instahyre",
+        loginUrl = "https://www.instahyre.com/login/",
+        cookieDomains = listOf("https://www.instahyre.com", "https://instahyre.com"),
+        authCookieNames = listOf("sessionid", "csrftoken")
+    ),
+    UNSTOP(
+        label = "Unstop",
+        loginUrl = "https://unstop.com/auth/login",
+        cookieDomains = listOf("https://unstop.com"),
+        authCookieNames = listOf("auth_token", "unstop_session", "laravel_session")
+    );
+
+    companion object {
+        fun fromString(value: String?): PortalType? {
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+        }
+    }
+}
+
+data class SourceDescriptor(
+    val id: String,
+    val label: String,
+    val portalType: PortalType? = null
+)
+
+object FilterCatalog {
+    val JOB_TYPES = listOf("Internship", "Full-Time", "Part-Time", "Contract / Freelance")
+
+    val SENIORITY_LEVELS = listOf(
+        "Student / Intern",
+        "Fresher (0–1 yr)",
+        "Junior (1–3 yrs)",
+        "Mid-Level (3–5 yrs)",
+        "Senior (5+ yrs)"
+    )
+
+    val TECH_DOMAINS = listOf(
+        "Full Stack",
+        "Frontend",
+        "Backend",
+        "Android / Mobile",
+        "iOS",
+        "AI / ML",
+        "AI Automation / Agents",
+        "Data Science & Analytics",
+        "DevOps / Cloud",
+        "Cybersecurity",
+        "QA / Testing",
+        "UI/UX & Product Design",
+        "Product Management"
+    )
+
+    val BUSINESS_DOMAINS = listOf(
+        "Marketing & Growth",
+        "Content & Video",
+        "Business & Operations",
+        "Finance",
+        "Sales / BD",
+        "HR / Recruiting"
+    )
+
+    val ALL_DOMAINS = TECH_DOMAINS + BUSINESS_DOMAINS
+
+    val ALL_SOURCES: List<SourceDescriptor> = listOf(
+        SourceDescriptor("Greenhouse", "Greenhouse"),
+        SourceDescriptor("Lever", "Lever"),
+        SourceDescriptor("Ashby", "Ashby"),
+        SourceDescriptor("Y Combinator", "Y Combinator"),
+        SourceDescriptor("Remotive", "Remotive"),
+        SourceDescriptor("Jobicy", "Jobicy"),
+        SourceDescriptor("RemoteOK", "RemoteOK"),
+        SourceDescriptor("Arbeitnow", "Arbeitnow"),
+        SourceDescriptor("Google Forms", "Google Forms"),
+        SourceDescriptor("LinkedIn", "LinkedIn", PortalType.LINKEDIN),
+        SourceDescriptor("Internshala", "Internshala", PortalType.INTERNSHALA),
+        SourceDescriptor("Naukri", "Naukri", PortalType.NAUKRI),
+        SourceDescriptor("Wellfound", "Wellfound", PortalType.WELLFOUND),
+        SourceDescriptor("Instahyre", "Instahyre", PortalType.INSTAHYRE),
+        SourceDescriptor("Unstop", "Unstop", PortalType.UNSTOP),
+        SourceDescriptor("Serper Dorks", "Serper Dorks")
+    )
+
+    val ALL_SOURCE_IDS: Set<String> = ALL_SOURCES.map { it.id }.toSet()
+}
+
+@Serializable
 data class ReferralCandidate(
     val name: String = "",
     val title: String = "",

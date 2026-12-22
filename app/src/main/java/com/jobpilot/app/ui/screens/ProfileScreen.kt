@@ -60,9 +60,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jobpilot.app.data.db.ResumeProfileEntity
+import com.jobpilot.app.data.model.AiProviderType
 import com.jobpilot.app.data.model.AppearanceMode
 import com.jobpilot.app.data.model.DashboardStats
 import com.jobpilot.app.data.model.LocationClusterHelper
+import com.jobpilot.app.data.model.PortalType
 import com.jobpilot.app.data.prefs.UserSettings
 import com.jobpilot.app.data.security.KeyVaultStatus
 import com.jobpilot.app.ui.components.ArchitecturalCard
@@ -90,6 +92,7 @@ fun ProfileScreen(
     onTargetRolesChange: (String) -> Unit,
     onOpenApiKeys: () -> Unit,
     onEditAutofillProfile: () -> Unit,
+    onOpenPortalLogin: (PortalType) -> Unit,
     onUploadResume: () -> Unit,
     onConnectOrDisconnectGmail: () -> Unit,
     onCopySha1Feedback: () -> Unit,
@@ -212,13 +215,18 @@ fun ProfileScreen(
         item(key = "byo_engine") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeaderLabel("BYO Engine")
+                val activeAiLabel = when (settings.primaryAiProvider) {
+                    AiProviderType.NVIDIA_NIM -> "NVIDIA NIM · ${settings.nvidiaModel.substringAfterLast('/')}"
+                    AiProviderType.GEMINI -> "Gemini · ${settings.geminiModel}"
+                }
+                val hasAnyAiKey = keyVaultStatus.hasNvidiaKey || keyVaultStatus.hasGeminiKey
                 ArchitecturalCard(contentPadding = 0.dp) {
                     EngineRow(
                         icon = Icons.Outlined.Key,
-                        title = "Gemini API Key & Model",
-                        subtitle = if (keyVaultStatus.hasGeminiKey) settings.geminiModel else "Required for tailoring & chat",
-                        badge = if (keyVaultStatus.hasGeminiKey) "Active" else "Add",
-                        badgeActive = keyVaultStatus.hasGeminiKey,
+                        title = "AI Providers & Models",
+                        subtitle = if (hasAnyAiKey) activeAiLabel else "Add NVIDIA NIM or Gemini key",
+                        badge = if (hasAnyAiKey) "Active" else "Add",
+                        badgeActive = hasAnyAiKey,
                         onClick = onOpenApiKeys
                     )
                     HorizontalDivider(color = colors.borderHairline, thickness = 0.75.dp)
@@ -359,6 +367,28 @@ fun ProfileScreen(
                             text = "Connect Gmail",
                             onClick = onConnectOrDisconnectGmail,
                             modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "connected_portals") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionHeaderLabel("Connected Portals")
+                ArchitecturalCard(contentPadding = 0.dp) {
+                    PortalType.entries.forEachIndexed { idx, portal ->
+                        val connected = portal.name in settings.connectedPortals
+                        if (idx > 0) {
+                            HorizontalDivider(color = colors.borderHairline, thickness = 0.75.dp)
+                        }
+                        EngineRow(
+                            icon = Icons.Outlined.PersonSearch,
+                            title = portal.label,
+                            subtitle = if (connected) "Session cookies active" else "Sign in for full JD & referral access",
+                            badge = if (connected) "Connected" else "Sign in",
+                            badgeActive = connected,
+                            onClick = { onOpenPortalLogin(portal) }
                         )
                     }
                 }

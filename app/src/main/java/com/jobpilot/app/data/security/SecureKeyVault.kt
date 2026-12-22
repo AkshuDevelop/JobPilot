@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class KeyVaultStatus(
     val hasGeminiKey: Boolean = false,
+    val hasNvidiaKey: Boolean = false,
     val hasSerperKey: Boolean = false,
     val hasApolloKey: Boolean = false,
     val gmailConnected: Boolean = false,
@@ -26,6 +27,13 @@ class SecureKeyVault(context: Context) {
         get() = prefs.getString(KEY_GEMINI_API, "").orEmpty().trim()
         set(value) {
             prefs.edit().putString(KEY_GEMINI_API, value.trim()).apply()
+            refreshStatus()
+        }
+
+    var nvidiaApiKey: String
+        get() = prefs.getString(KEY_NVIDIA_API, "").orEmpty().trim()
+        set(value) {
+            prefs.edit().putString(KEY_NVIDIA_API, value.trim()).apply()
             refreshStatus()
         }
 
@@ -59,6 +67,8 @@ class SecureKeyVault(context: Context) {
 
     fun hasGeminiKey(): Boolean = geminiApiKey.isNotBlank()
 
+    fun hasNvidiaKey(): Boolean = nvidiaApiKey.isNotBlank()
+
     fun hasSerperKey(): Boolean = serperApiKey.isNotBlank()
 
     fun hasApolloKey(): Boolean = apolloApiKey.isNotBlank()
@@ -79,6 +89,7 @@ class SecureKeyVault(context: Context) {
         val email = prefs.getString(KEY_GMAIL_ACCOUNT_EMAIL, "").orEmpty().trim()
         return KeyVaultStatus(
             hasGeminiKey = !prefs.getString(KEY_GEMINI_API, "").isNullOrBlank(),
+            hasNvidiaKey = !prefs.getString(KEY_NVIDIA_API, "").isNullOrBlank(),
             hasSerperKey = !prefs.getString(KEY_SERPER_API, "").isNullOrBlank(),
             hasApolloKey = !prefs.getString(KEY_APOLLO_API, "").isNullOrBlank(),
             gmailConnected = email.isNotBlank(),
@@ -93,6 +104,7 @@ class SecureKeyVault(context: Context) {
     companion object {
         private const val PREFS_FILE = "jobpilot_secure_vault"
         private const val KEY_GEMINI_API = "gemini_api_key"
+        private const val KEY_NVIDIA_API = "nvidia_api_key"
         private const val KEY_SERPER_API = "serper_api_key"
         private const val KEY_APOLLO_API = "apollo_api_key"
         private const val KEY_GMAIL_CLIENT_ID = "gmail_client_id"

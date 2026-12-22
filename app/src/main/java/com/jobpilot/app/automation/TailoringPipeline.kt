@@ -29,8 +29,11 @@ class TailoringPipeline(
     private val geminiClient: GeminiClient,
     private val keywordBenchmarker: KeywordBenchmarker,
     private val atsPdfBuilder: AtsPdfBuilder,
-    private val json: Json
+    private val json: Json,
+    private val aiRouter: AiRouter? = null
 ) {
+    private val aiProvider: AiProvider
+        get() = aiRouter ?: geminiClient
     /**
      * One-tap Smart Apply helper: returns the existing tailored [ApplicationEntity] immediately
      * if its PDF file is already present on disk, otherwise runs [tailorJob] automatically.
@@ -89,8 +92,8 @@ class TailoringPipeline(
         // 1. Keyword benchmark (7-day Room cache first)
         val benchmark = keywordBenchmarker.benchmarkForRole(job.title, job.description)
 
-        // 2. Single structured Gemini evaluation + tailoring call (with FULL rawText + retry/fallback + identity guard)
-        val eval = geminiClient.evaluateAndTailorJob(
+        // 2. Single structured AI evaluation + tailoring call (routed via AiRouter when available)
+        val eval = aiProvider.evaluateAndTailorJob(
             job = job,
             masterResume = masterResume.copy(
                 fullName = if (realName != "Candidate") realName else masterResume.fullName,
@@ -105,10 +108,20 @@ class TailoringPipeline(
             profile = applicantProfile,
             rawText = profileEntity.rawText
         )
-        val safeTailoredResume = eval.tailoredResume.copy(
-            fullName = if (realName != "Candidate") realName else eval.tailoredResume.fullName,
-            email = realEmail.ifBlank { eval.tailoredResume.email },
-            education = safeEducation
+
+        // 2b. Zero-hallucination Entity Lock & proper-noun typo autocorrect + skill evidence check
+        val entityLock = ResumeEntityLock.buildLock(
+            resume = masterResume.copy(education = safeEducation),
+            profile = applicantProfile,
+            rawText = profileEntity.rawText
+        )
+        val (safeTailoredResume, lockAuditLog) = ResumeEntityLock.verifyAndLockTailoredResume(
+            tailored = eval.tailoredResume.copy(
+                fullName = if (realName != "Candidate") realName else eval.tailoredResume.fullName,
+                email = realEmail.ifBlank { eval.tailoredResume.email },
+                education = safeEducation
+            ),
+            lock = entityLock
         )
 
         // Guard against producing a blank PDF (header+education only) when rawText has real content
@@ -138,7 +151,7 @@ class TailoringPipeline(
         val finalEmailSubject = eval.emailSubject.ifBlank { fallbackEmailSubj }
         val finalEmailBody = eval.emailBody.ifBlank { fallbackEmailBody }
 
-        val mergedChangeLog = (eval.changeLog + pdfResult.trimLog).distinct()
+        val mergedChangeLog = (eval.changeLog + lockAuditLog + pdfResult.trimLog).distinct()
         val matchedKeywords = (
             eval.keywordAnalysis.mustHaveMatched +
                 eval.keywordAnalysis.preferredMatched +

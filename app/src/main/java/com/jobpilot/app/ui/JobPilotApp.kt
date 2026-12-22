@@ -38,10 +38,12 @@ import com.jobpilot.app.core.AppContainer
 import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.db.ReferralEntity
+import com.jobpilot.app.data.model.AiProviderType
 import com.jobpilot.app.data.model.ApplicantProfile
 import com.jobpilot.app.data.model.DashboardStats
 import com.jobpilot.app.data.model.JobStage
 import com.jobpilot.app.data.model.JobWithApplication
+import com.jobpilot.app.data.model.PortalType
 import com.jobpilot.app.data.model.ReferralStatus
 import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.data.prefs.UserSettings
@@ -58,6 +60,7 @@ import com.jobpilot.app.ui.sheets.AssistantSheet
 import com.jobpilot.app.ui.sheets.FilterSheet
 import com.jobpilot.app.ui.sheets.JobFilterState
 import com.jobpilot.app.ui.sheets.PastePostSheet
+import com.jobpilot.app.ui.sheets.PortalLoginSheet
 import com.jobpilot.app.ui.sheets.ReferralFinderSheet
 import com.jobpilot.app.ui.sheets.ReferralReviewSheet
 import com.jobpilot.app.ui.sheets.SmartApplySheet
@@ -112,8 +115,11 @@ fun JobPilotApp(container: AppContainer) {
             ?: keyVaultStatus.gmailEmail
     }
 
-    // Keep GeminiClient active model synchronized with DataStore preference
-    LaunchedEffect(settings.geminiModel) {
+    // Keep AI Router synchronized with DataStore preferences
+    LaunchedEffect(settings.primaryAiProvider, settings.nvidiaModel, settings.geminiModel, settings.aiAutoFallback) {
+        container.aiRouter.primaryProvider = settings.primaryAiProvider
+        container.aiRouter.autoFallback = settings.aiAutoFallback
+        container.nvidiaClient.setModel(settings.nvidiaModel)
         container.geminiClient.setModel(settings.geminiModel)
     }
 
@@ -138,6 +144,7 @@ fun JobPilotApp(container: AppContainer) {
     var showOnboardingEditor by remember { mutableStateOf(false) }
     var onboardingExtractedProfile by remember { mutableStateOf<ApplicantProfile?>(null) }
     var filterState by remember { mutableStateOf(JobFilterState()) }
+    var activePortalLogin by remember { mutableStateOf<Pair<PortalType, String?>?>(null) }
     var previewItem by remember { mutableStateOf<JobWithApplication?>(null) }
     var smartApplyItem by remember { mutableStateOf<JobWithApplication?>(null) }
     var referralFinderJob by remember { mutableStateOf<JobEntity?>(null) }
@@ -563,6 +570,9 @@ fun JobPilotApp(container: AppContainer) {
                         },
                         onOpenApiKeys = { showApiKeysSheet = true },
                         onEditAutofillProfile = { showOnboardingEditor = true },
+                        onOpenPortalLogin = { portal ->
+                            activePortalLogin = portal to null
+                        },
                         onUploadResume = {
                             pdfPickerLauncher.launch(arrayOf("application/pdf"))
                         },
@@ -630,7 +640,7 @@ fun JobPilotApp(container: AppContainer) {
                     if (profile == null) {
                         Result.failure(IllegalStateException("Upload your Master Resume PDF in Profile first."))
                     } else {
-                        container.geminiClient.buildAutofillValues(
+                        container.aiRouter.buildAutofillValues(
                             fieldsSummary = fields.joinToString(", "),
                             masterResume = profile,
                             job = job
@@ -673,7 +683,17 @@ fun JobPilotApp(container: AppContainer) {
                 job = job,
                 onDismiss = { referralFinderJob = null },
                 onSearch = { company, roleHint, contactEmail, contactName ->
-                    container.referralFinder.findContacts(company, roleHint, contactEmail, contactName)
+                    container.referralFinder.findContacts(
+                        company = company,
+                        roleHint = roleHint,
+                        jobContactEmail = contactEmail,
+                        jobContactName = contactName
+                    )
+                },
+                onOpenLinkedInAuthenticated = { url ->
+                    referralFinderJob = null
+                    showToast("DM copied — sign in or message on LinkedIn")
+                    activePortalLogin = PortalType.LINKEDIN to url
                 },
                 onSelectCandidate = { candidate ->
                     referralFinderJob = null
@@ -754,42 +774,92 @@ fun JobPilotApp(container: AppContainer) {
             )
         }
 
+        activePortalLogin?.let { (portal, customUrl) ->
+            PortalLoginSheet(
+                portal = portal,
+                initialUrl = customUrl,
+                isCurrentlyConnected = portal.name in settings.connectedPortals,
+                onConnectionChanged = { connected ->
+                    scope.launch {
+                        container.preferences.setPortalConnected(portal.name, connected)
+                    }
+                },
+                onDismiss = { detectedConnected ->
+                    activePortalLogin = null
+                    if (detectedConnected && portal.name !in settings.connectedPortals) {
+                        scope.launch {
+                            container.preferences.setPortalConnected(portal.name, true)
+                        }
+                    }
+                }
+            )
+        }
+
         if (showApiKeysSheet) {
             ApiKeysSheet(
                 keyVaultStatus = keyVaultStatus,
+                currentPrimaryProvider = settings.primaryAiProvider,
+                currentNvidiaModel = settings.nvidiaModel,
                 currentGeminiModel = settings.geminiModel,
+                currentAutoFallback = settings.aiAutoFallback,
                 onDismiss = { showApiKeysSheet = false },
-                onSaveKeys = { geminiKey, serperKey, apolloKey, geminiModel ->
+                onSaveKeys = { primaryProvider, nvidiaKey, nvidiaModel, geminiKey, geminiModel, autoFallback, serperKey, apolloKey ->
+                    if (nvidiaKey.isNotBlank()) container.keyVault.nvidiaApiKey = nvidiaKey
                     if (geminiKey.isNotBlank()) container.keyVault.geminiApiKey = geminiKey
                     if (serperKey.isNotBlank()) container.keyVault.serperApiKey = serperKey
                     if (apolloKey.isNotBlank()) container.keyVault.apolloApiKey = apolloKey
+                    container.aiRouter.primaryProvider = primaryProvider
+                    container.aiRouter.autoFallback = autoFallback
+                    container.nvidiaClient.setModel(nvidiaModel)
                     container.geminiClient.setModel(geminiModel)
-                    scope.launch { container.preferences.setGeminiModel(geminiModel) }
+                    scope.launch {
+                        container.preferences.setPrimaryAiProvider(primaryProvider)
+                        container.preferences.setNvidiaModel(nvidiaModel)
+                        container.preferences.setGeminiModel(geminiModel)
+                        container.preferences.setAiAutoFallback(autoFallback)
+                    }
                     showApiKeysSheet = false
-                    showToast("Keys & model ($geminiModel) saved")
+                    showToast("AI provider (${primaryProvider.label}) & keys saved")
                 },
-                onTestGeminiKey = { keyOverride, model ->
-                    val previousKey = container.keyVault.geminiApiKey
-                    val previousModel = container.geminiClient.activeModel
+                onTestProviderKey = { provider, keyOverride, model ->
+                    val target = container.aiRouter.getProvider(provider)
+                    val previousModel = target.activeModel
+                    val previousNvidia = container.keyVault.nvidiaApiKey
+                    val previousGemini = container.keyVault.geminiApiKey
                     try {
-                        if (keyOverride.isNotBlank()) container.keyVault.geminiApiKey = keyOverride
-                        container.geminiClient.setModel(model)
-                        container.geminiClient.testConnection()
+                        if (keyOverride.isNotBlank()) {
+                            if (provider == AiProviderType.NVIDIA_NIM) container.keyVault.nvidiaApiKey = keyOverride
+                            else container.keyVault.geminiApiKey = keyOverride
+                        }
+                        target.setModel(model)
+                        target.testConnection()
                     } finally {
-                        if (keyOverride.isNotBlank()) container.keyVault.geminiApiKey = previousKey
-                        container.geminiClient.setModel(previousModel)
+                        if (keyOverride.isNotBlank()) {
+                            if (provider == AiProviderType.NVIDIA_NIM) container.keyVault.nvidiaApiKey = previousNvidia
+                            else container.keyVault.geminiApiKey = previousGemini
+                        }
+                        target.setModel(previousModel)
                     }
                 },
-                onFetchLiveModels = { keyOverride ->
-                    val previousKey = container.keyVault.geminiApiKey
+                onFetchLiveModels = { provider, keyOverride ->
+                    val target = container.aiRouter.getProvider(provider)
+                    val previousNvidia = container.keyVault.nvidiaApiKey
+                    val previousGemini = container.keyVault.geminiApiKey
                     try {
-                        if (keyOverride.isNotBlank()) container.keyVault.geminiApiKey = keyOverride
-                        container.geminiClient.fetchAvailableModels()
+                        if (keyOverride.isNotBlank()) {
+                            if (provider == AiProviderType.NVIDIA_NIM) container.keyVault.nvidiaApiKey = keyOverride
+                            else container.keyVault.geminiApiKey = keyOverride
+                        }
+                        target.fetchAvailableModels()
                     } finally {
-                        if (keyOverride.isNotBlank()) container.keyVault.geminiApiKey = previousKey
+                        if (keyOverride.isNotBlank()) {
+                            if (provider == AiProviderType.NVIDIA_NIM) container.keyVault.nvidiaApiKey = previousNvidia
+                            else container.keyVault.geminiApiKey = previousGemini
+                        }
                     }
                 },
                 onClearKeys = {
+                    container.keyVault.nvidiaApiKey = ""
                     container.keyVault.geminiApiKey = ""
                     container.keyVault.serperApiKey = ""
                     container.keyVault.apolloApiKey = ""
@@ -828,13 +898,17 @@ fun JobPilotApp(container: AppContainer) {
                 settings = settings,
                 filterState = filterState,
                 onDismiss = { showFilterSheet = false },
-                onApply = { preferredLocations, includeRemote, expandNearby, minScore, newFilterState ->
+                onApply = { country, preferredLocations, includeRemote, expandNearby, customDomains, enabledSources, newFilterState ->
                     filterState = newFilterState
                     scope.launch {
+                        container.preferences.setCountry(country)
                         container.preferences.setPreferredLocations(preferredLocations)
                         container.preferences.setIncludeRemote(includeRemote)
                         container.preferences.setExpandNearbyCities(expandNearby)
-                        container.preferences.setMinMatchScore(minScore)
+                        container.preferences.setCustomDomains(customDomains)
+                        container.preferences.setEnabledSources(enabledSources)
+                        container.preferences.setSelectedJobTypes(newFilterState.selectedJobTypes)
+                        container.preferences.setSelectedSeniorities(newFilterState.selectedSeniorities)
                         showFilterSheet = false
                     }
                 }

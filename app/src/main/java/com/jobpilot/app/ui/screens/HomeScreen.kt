@@ -127,7 +127,7 @@ fun HomeScreen(
         jobs.count { it.job.validityStatus.equals(JobValidityStatus.VERIFIED.name, ignoreCase = true) }
     }
 
-    val filteredJobs = remember(jobs, searchQuery, selectedSegment, expandedLocations, settings.includeRemote, settings.minMatchScore, filterState) {
+    val filteredJobs = remember(jobs, searchQuery, selectedSegment, expandedLocations, settings.includeRemote, settings.enabledSources, filterState) {
         val base = jobs.filter { item ->
             val job = item.job
             val text = "${job.title} ${job.description}".lowercase()
@@ -157,51 +157,66 @@ fun HomeScreen(
                 true
             } else {
                 filterState.selectedDomains.any { dom ->
-                    when (dom) {
-                        "AI / ML" -> listOf("ai", "ml", "machine learning", "llm", "genai", "nlp", "deep learning").any { text.contains(it) }
-                        "Android" -> listOf("android", "kotlin", "compose", "mobile").any { text.contains(it) }
-                        "Backend" -> listOf("backend", "back-end", "api", "spring", "node", "golang", "django", "fastapi").any { text.contains(it) }
-                        "Full-Stack" -> listOf("full-stack", "fullstack", "full stack", "react", "next.js", "typescript").any { text.contains(it) }
-                        "Data" -> listOf("data scientist", "data science", "data engineer", "analytics", "sql").any { text.contains(it) }
-                        "DevOps" -> listOf("devops", "sre", "kubernetes", "docker", "cloud", "terraform").any { text.contains(it) }
-                        else -> false
+                    when {
+                        dom.contains("AI / ML", true) -> listOf("ai", "ml", "machine learning", "llm", "genai", "nlp", "deep learning").any { text.contains(it) }
+                        dom.contains("Automation", true) || dom.contains("Agent", true) -> listOf("agent", "automation", "workflow", "langchain", "n8n").any { text.contains(it) }
+                        dom.contains("Android", true) || dom.contains("Mobile", true) -> listOf("android", "kotlin", "compose", "mobile", "flutter").any { text.contains(it) }
+                        dom.contains("iOS", true) -> listOf("ios", "swift", "swiftui").any { text.contains(it) }
+                        dom.contains("Frontend", true) -> listOf("frontend", "front-end", "react", "vue", "angular", "next.js", "ui").any { text.contains(it) }
+                        dom.contains("Backend", true) -> listOf("backend", "back-end", "api", "spring", "node", "golang", "django", "fastapi").any { text.contains(it) }
+                        dom.contains("Full Stack", true) -> listOf("full-stack", "fullstack", "full stack", "react", "next.js", "typescript").any { text.contains(it) }
+                        dom.contains("Data", true) -> listOf("data scientist", "data science", "data engineer", "analytics", "sql").any { text.contains(it) }
+                        dom.contains("DevOps", true) || dom.contains("Cloud", true) -> listOf("devops", "sre", "kubernetes", "docker", "cloud", "terraform").any { text.contains(it) }
+                        dom.contains("Security", true) -> listOf("security", "cyber", "infosec", "pentest", "appsec").any { text.contains(it) }
+                        dom.contains("QA", true) || dom.contains("Test", true) -> listOf("qa", "testing", "sdet", "automation test", "selenium", "cypress").any { text.contains(it) }
+                        dom.contains("Design", true) || dom.contains("UI/UX", true) -> listOf("ui/ux", "ux", "product design", "figma").any { text.contains(it) }
+                        dom.contains("Product", true) -> listOf("product manager", "product management", "apm").any { text.contains(it) }
+                        else -> text.contains(dom.lowercase())
+                    }
+                }
+            }
+            val matchesJobType = if (filterState.selectedJobTypes.isEmpty()) {
+                true
+            } else {
+                filterState.selectedJobTypes.any { jt ->
+                    when {
+                        jt.contains("Intern", true) -> text.contains("intern") || text.contains("trainee")
+                        jt.contains("Full-Time", true) -> !job.title.contains("intern", ignoreCase = true)
+                        jt.contains("Part-Time", true) -> text.contains("part-time") || text.contains("part time")
+                        jt.contains("Contract", true) || jt.contains("Freelance", true) -> text.contains("contract") || text.contains("freelance")
+                        else -> true
                     }
                 }
             }
             val matchesSeniority = if (filterState.selectedSeniorities.isEmpty()) {
                 true
             } else {
-                val wantsFullTime = "Full-Time" in filterState.selectedSeniorities
+                val wantsExperienced = filterState.selectedSeniorities.any { it.contains("Mid", true) || it.contains("Senior", true) }
                 val isSeniorTitle = Regex("\\b(senior|sr\\.?|lead|staff|principal|architect|manager|director|vp|head)\\b", RegexOption.IGNORE_CASE)
                     .containsMatchIn(job.title)
-                if (!wantsFullTime && isSeniorTitle) {
+                if (!wantsExperienced && isSeniorTitle) {
                     false
                 } else {
                     filterState.selectedSeniorities.any { sen ->
-                        when (sen) {
-                            "Internship" -> listOf("intern", "internship", "trainee").any { text.contains(it) }
-                            "Fresher" -> listOf("fresher", "new grad", "graduate", "junior", "entry level", "0-1").any { text.contains(it) }
-                            "Full-Time" -> !job.title.contains("intern", ignoreCase = true)
-                            else -> false
+                        when {
+                            sen.contains("Intern", true) -> listOf("intern", "internship", "trainee").any { text.contains(it) }
+                            sen.contains("Fresher", true) -> listOf("fresher", "new grad", "graduate", "junior", "entry level", "0-1").any { text.contains(it) }
+                            sen.contains("Junior", true) -> listOf("junior", "associate", "sde-1", "sde 1", "1-3").any { text.contains(it) }
+                            sen.contains("Mid", true) -> listOf("mid", "sde-2", "sde 2", "software engineer ii", "3-5").any { text.contains(it) }
+                            sen.contains("Senior", true) -> isSeniorTitle || text.contains("5+ years")
+                            else -> true
                         }
                     }
                 }
             }
-            val matchesSource = when (filterState.source) {
-                "All" -> true
-                "LinkedIn" -> src.contains("linkedin")
-                "Internshala" -> src.contains("internshala")
-                "Instahyre" -> src.contains("instahyre")
-                "Wellfound" -> src.contains("wellfound")
-                "YC" -> src.contains("workatastartup") || src.contains("y combinator") || src.contains("yc")
-                "Naukri" -> src.contains("naukri")
-                "Unstop" -> src.contains("unstop")
-                "ATS" -> listOf("greenhouse", "lever", "ashby", "workday").any { src.contains(it) }
-                "Remote" -> job.isRemote || listOf("remotive", "jobicy", "remoteok").any { src.contains(it) }
-                else -> true
+            val matchesSource = if (settings.enabledSources.isEmpty()) {
+                true
+            } else {
+                val lowerEnabled = settings.enabledSources.map { it.lowercase() }
+                lowerEnabled.any { enabled -> src.contains(enabled) } ||
+                    src.contains("manual") || src.contains("paste") || src.contains("web")
             }
-            val matchesScore = if (selectedSegment == 1) true else job.matchScore < 0 || job.matchScore >= settings.minMatchScore
-            matchesSegment && matchesQuery && matchesLocation && matchesDomain && matchesSeniority && matchesSource && matchesScore
+            matchesSegment && matchesQuery && matchesLocation && matchesDomain && matchesJobType && matchesSeniority && matchesSource
         }
 
         when (filterState.sortBy) {
@@ -219,7 +234,7 @@ fun HomeScreen(
         }
     }
 
-    val activeFilterCount = filterState.activeCount() + if (settings.minMatchScore > 0) 1 else 0
+    val activeFilterCount = filterState.activeCount()
 
     Box(
         modifier = modifier

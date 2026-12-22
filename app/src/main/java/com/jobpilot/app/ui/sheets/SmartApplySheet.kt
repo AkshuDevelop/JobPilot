@@ -304,15 +304,14 @@ fun SmartApplySheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SecondaryPillButton(
-                        text = if (detectedFields.isEmpty()) "Scan Fields" else "Scan (${detectedFields.size})",
-                        leadingIcon = Icons.Outlined.Search,
+                        text = "Next Step",
                         onClick = {
-                            controller.scanFields { fields ->
-                                detectedFields = fields
-                                onStatusMessage("Detected ${fields.size} form field(s)")
+                            controller.clickNextStep { clicked ->
+                                onStatusMessage(
+                                    if (clicked) "Moved to next form step" else "No Next / Continue button found"
+                                )
                             }
-                        },
-                        modifier = Modifier.weight(1f)
+                        }
                     )
                     PrimaryPillButton(
                         text = "Auto-Fill with AI",
@@ -326,10 +325,9 @@ fun SmartApplySheet(
                                 job = job
                             )
                             controller.autofill(baseMap) { baseCount ->
-                                controller.scanFields { fields ->
-                                    detectedFields = fields
+                                controller.scanStructuredFields { structuredJson ->
                                     scope.launch {
-                                        if (fields.isEmpty()) {
+                                        if (structuredJson.isBlank() || structuredJson == "[]") {
                                             isFilling = false
                                             if (baseCount > 0) {
                                                 onStatusMessage("Filled $baseCount form field(s). Review before submitting.")
@@ -338,7 +336,7 @@ fun SmartApplySheet(
                                             }
                                             return@launch
                                         }
-                                        val aiResult = onBuildAutofill(fields)
+                                        val aiResult = onBuildAutofill(listOf(structuredJson))
                                         aiResult.onSuccess { aiMap ->
                                             controller.autofill(aiMap) { aiCount ->
                                                 isFilling = false
@@ -395,11 +393,19 @@ fun SmartApplySheet(
                             )
                         }
                     } else {
+                        val tailoredPdfFile = application?.tailoredPdfPath
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { File(it) }
+                            ?.takeIf { it.exists() }
                         SmartApplyWebView(
                             url = currentUrl.ifBlank { job.url },
                             controller = controller,
+                            tailoredPdfFile = tailoredPdfFile,
                             onProgressChange = { progress = it },
                             onUrlChange = { currentUrl = it },
+                            onPdfAttached = { filename ->
+                                onStatusMessage("Attached $filename")
+                            },
                             showManualSubmitNotice = false,
                             modifier = Modifier.fillMaxSize()
                         )

@@ -1,6 +1,7 @@
 package com.jobpilot.app.data.network
 
 import com.jobpilot.app.data.model.DiscoveredJob
+import com.jobpilot.app.data.model.FilterCatalog
 import com.jobpilot.app.data.model.JobValidityChecker
 import com.jobpilot.app.data.model.LocationClusterHelper
 import com.jobpilot.app.data.model.ReferralCandidate
@@ -37,29 +38,40 @@ class FeedScanner(
         includeRemote: Boolean = true,
         maxPerFeed: Int = 35,
         resumeKeywords: Set<String> = emptySet(),
-        isEarlyCareer: Boolean = true
+        isEarlyCareer: Boolean = true,
+        enabledSources: Set<String> = FilterCatalog.ALL_SOURCE_IDS,
+        userCountry: String = "India",
+        selectedSeniorities: Set<String> = emptySet(),
+        selectedJobTypes: Set<String> = emptySet()
     ): List<DiscoveredJob> = withContext(Dispatchers.IO) {
         val keywords = targetRoles
             .map { it.trim().lowercase(Locale.US) }
             .filter { it.isNotBlank() }
         val matchTokens = buildRoleTokens(keywords) + resumeKeywords.map { it.lowercase(Locale.US) }
         val expandedPreferred = LocationClusterHelper.expandLocations(preferredLocations, expandNearby)
+        val effectiveSources = enabledSources.ifEmpty { FilterCatalog.ALL_SOURCE_IDS }
 
         val allJobs = coroutineScope {
-            val greenhouseJobs = GREENHOUSE_SLUGS.map { slug ->
-                async {
-                    runCatching { fetchGreenhouseBoard(slug, matchTokens) }.getOrDefault(emptyList())
+            val greenhouseJobs = if ("Greenhouse" in effectiveSources) {
+                GREENHOUSE_SLUGS.map { slug ->
+                    async { runCatching { fetchGreenhouseBoard(slug, matchTokens) }.getOrDefault(emptyList()) }
                 }
+            } else {
+                emptyList()
             }
-            val leverJobs = LEVER_SLUGS.map { slug ->
-                async {
-                    runCatching { fetchLeverBoard(slug, matchTokens) }.getOrDefault(emptyList())
+            val leverJobs = if ("Lever" in effectiveSources) {
+                LEVER_SLUGS.map { slug ->
+                    async { runCatching { fetchLeverBoard(slug, matchTokens) }.getOrDefault(emptyList()) }
                 }
+            } else {
+                emptyList()
             }
-            val ashbyJobs = ASHBY_SLUGS.map { slug ->
-                async {
-                    runCatching { fetchAshbyBoard(slug, matchTokens) }.getOrDefault(emptyList())
+            val ashbyJobs = if ("Ashby" in effectiveSources) {
+                ASHBY_SLUGS.map { slug ->
+                    async { runCatching { fetchAshbyBoard(slug, matchTokens) }.getOrDefault(emptyList()) }
                 }
+            } else {
+                emptyList()
             }
             val bingJobs = async {
                 runCatching {
@@ -77,18 +89,28 @@ class FeedScanner(
                     fetchDuckDuckGoIndiaJobs(keywords, expandedPreferred, includeRemote)
                 }.getOrDefault(emptyList())
             }
-            val remotiveJobs = async {
-                runCatching { fetchRemotiveJobs(keywords.firstOrNull().orEmpty(), maxPerFeed) }
-                    .getOrDefault(emptyList())
+            val remotiveJobs = if ("Remotive" in effectiveSources) {
+                async {
+                    runCatching { fetchRemotiveJobs(keywords.firstOrNull().orEmpty(), maxPerFeed) }
+                        .getOrDefault(emptyList())
+                }
+            } else {
+                async { emptyList() }
             }
-            val arbeitnowJobs = async {
-                runCatching { fetchArbeitnowJobs(keywords, maxPerFeed) }.getOrDefault(emptyList())
+            val arbeitnowJobs = if ("Arbeitnow" in effectiveSources) {
+                async { runCatching { fetchArbeitnowJobs(keywords, maxPerFeed) }.getOrDefault(emptyList()) }
+            } else {
+                async { emptyList() }
             }
-            val jobicyJobs = async {
-                runCatching { fetchJobicyJobs(keywords, maxPerFeed) }.getOrDefault(emptyList())
+            val jobicyJobs = if ("Jobicy" in effectiveSources) {
+                async { runCatching { fetchJobicyJobs(keywords, maxPerFeed) }.getOrDefault(emptyList()) }
+            } else {
+                async { emptyList() }
             }
-            val remoteOkJobs = async {
-                runCatching { fetchRemoteOkJobs(keywords, maxPerFeed) }.getOrDefault(emptyList())
+            val remoteOkJobs = if ("RemoteOK" in effectiveSources) {
+                async { runCatching { fetchRemoteOkJobs(keywords, maxPerFeed) }.getOrDefault(emptyList()) }
+            } else {
+                async { emptyList() }
             }
 
             buildList {
@@ -105,6 +127,21 @@ class FeedScanner(
         }
 
         allJobs
+            .filter { job ->
+                JobUrlFilter.isIndividualJobListing(job.url, job.title)
+            }
+            .filter { job ->
+                JobValidityChecker.passesDeterministicGate(
+                    title = job.title,
+                    location = job.location,
+                    description = job.description,
+                    userCountry = userCountry,
+                    preferredLocations = expandedPreferred,
+                    includeRemote = includeRemote,
+                    selectedSeniorities = selectedSeniorities,
+                    selectedJobTypes = selectedJobTypes
+                ).passed
+            }
             .filter { job ->
                 JobValidityChecker.isRelevantToTargetRoles(job.title, job.description, targetRoles)
             }

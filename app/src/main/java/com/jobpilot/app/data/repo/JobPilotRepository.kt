@@ -1,5 +1,6 @@
 package com.jobpilot.app.data.repo
 
+import android.webkit.CookieManager
 import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.ChatMessageEntity
 import com.jobpilot.app.data.db.JobEntity
@@ -18,6 +19,8 @@ import com.jobpilot.app.data.model.ReferralStatus
 import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.data.model.ScanSummary
 import com.jobpilot.app.data.network.FeedScanner
+import com.jobpilot.app.data.network.JdPageFetcher
+import com.jobpilot.app.data.network.JobUrlFilter
 import com.jobpilot.app.data.network.ManualPostParser
 import com.jobpilot.app.data.network.SerperClient
 import com.jobpilot.app.data.prefs.AppPreferences
@@ -59,6 +62,17 @@ class JobPilotRepository(
     @Volatile
     var lastScanInsertedJobs: List<JobEntity> = emptyList()
         private set
+
+    /**
+     * Hook invoked when qualifying jobs are newly discovered so AppContainer can enqueue
+     * background pre-generation (PDF/email/autofill) without circular dependencies.
+     */
+    @Volatile
+    var onQualifyingJobsDiscovered: ((List<JobEntity>) -> Unit)? = null
+
+    private val jdPageFetcher: JdPageFetcher by lazy {
+        JdPageFetcher(okhttp3.OkHttpClient())
+    }
 
     val jobsWithApplications: Flow<List<JobWithApplication>> =
         jobDao.observeJobsWithApplications().map { list ->
@@ -136,6 +150,9 @@ class JobPilotRepository(
             val now = System.currentTimeMillis()
             for (item in discovered) {
                 if (item.title.isBlank() && item.url.isBlank()) continue
+                if (item.url.isNotBlank() && !JobUrlFilter.isIndividualJobListing(item.url, item.title)) {
+                    continue
+                }
                 val hash = normalizeAndHash(item.url, item.company, item.title)
                 if (jobDao.existsByHash(hash)) continue
 
@@ -145,6 +162,18 @@ class JobPilotRepository(
                 val cleanUrl = item.url.trim()
                 val cleanDesc = item.description.trim()
                 val cleanEmail = item.contactEmail.trim()
+
+                val gate = JobValidityChecker.passesDeterministicGate(
+                    title = cleanTitle,
+                    location = item.location.trim(),
+                    description = cleanDesc,
+                    userCountry = currentSettings.country,
+                    preferredLocations = preferredLocs,
+                    includeRemote = currentSettings.includeRemote,
+                    selectedSeniorities = currentSettings.selectedSeniorities,
+                    selectedJobTypes = currentSettings.selectedJobTypes
+                )
+                if (!gate.passed) continue
 
                 val validity = JobValidityChecker.evaluate(
                     title = cleanTitle,
@@ -280,7 +309,11 @@ class JobPilotRepository(
                 expandNearby = currentSettings.expandNearbyCities,
                 includeRemote = currentSettings.includeRemote,
                 resumeKeywords = resumeKeywords,
-                isEarlyCareer = isEarlyCareer
+                isEarlyCareer = isEarlyCareer,
+                enabledSources = currentSettings.enabledSources,
+                userCountry = currentSettings.country,
+                selectedSeniorities = currentSettings.selectedSeniorities,
+                selectedJobTypes = currentSettings.selectedJobTypes
             )
         }.onSuccess { jobs ->
             collected.addAll(jobs)
@@ -289,9 +322,9 @@ class JobPilotRepository(
             errors.add("Public Feeds: ${err.message ?: "failed"}")
         }
 
-        // BYO Serper Google dorks (optional — skipped silently if no key set)
+        // BYO Serper Google dorks (optional — skipped silently if no key set or disabled)
         val serperKey = keyVault.serperApiKey
-        if (serperKey.isNotBlank()) {
+        if (serperKey.isNotBlank() && "Serper Dorks" in currentSettings.enabledSources) {
             val queries = serperClient.buildHiddenJobDorkQueries(
                 targetRoles = targetRoles,
                 preferredLocations = currentSettings.preferredLocations,
@@ -315,6 +348,30 @@ class JobPilotRepository(
         }
 
         val insertedJobs = ingestDiscoveredJobsReturning(collected)
+        // Best-effort full JD enrichment for the top 5 newly ingested jobs
+        val enrichedTop = insertedJobs.sortedByDescending { it.matchScore }.take(5).map { job ->
+            if (job.url.isNotBlank() && job.description.length < 400) {
+                val cookies = runCatching { CookieManager.getInstance().getCookie(job.url).orEmpty() }.getOrDefault("")
+                val details = jdPageFetcher.fetchFullJobPage(job.url, cookies)
+                if (details != null && !details.isJsShellOnly && details.fullDescription.length > job.description.length) {
+                    val updated = job.copy(
+                        description = details.fullDescription,
+                        location = job.location.ifBlank { details.location },
+                        contactEmail = job.contactEmail.ifBlank { details.contactEmails.firstOrNull().orEmpty() },
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    jobDao.update(updated)
+                    updated
+                } else {
+                    job
+                }
+            } else {
+                job
+            }
+        }
+        if (enrichedTop.isNotEmpty()) {
+            onQualifyingJobsDiscovered?.invoke(enrichedTop)
+        }
         lastScanInsertedJobs = insertedJobs
         ScanSummary(
             fetchedCount = collected.size,

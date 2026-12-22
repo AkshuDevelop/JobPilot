@@ -31,7 +31,8 @@ data class ReferralSearchResult(
     val candidates: List<ReferralCandidate>,
     val linkedInSearchUrl: String,
     val sourcesUsed: List<String>,
-    val errors: List<String>
+    val errors: List<String>,
+    val suggestedDmMessage: String = ""
 )
 
 /**
@@ -53,17 +54,27 @@ class ReferralFinder(
         company: String,
         roleHint: String,
         jobContactEmail: String = "",
-        jobContactName: String = ""
+        jobContactName: String = "",
+        jobDescription: String = "",
+        cookieHeader: String = "",
+        candidateName: String = ""
     ): ReferralSearchResult = withContext(Dispatchers.IO) {
         val cleanCompany = company.trim()
         val cleanRole = roleHint.trim()
         val linkedInSearchUrl = buildLinkedInSearchUrl(cleanCompany, cleanRole)
+        val suggestedDm = EmailDraftBuilder.buildReferralEmail(
+            company = cleanCompany,
+            role = cleanRole,
+            personName = jobContactName,
+            resume = null,
+            fallbackName = candidateName
+        ).second
 
         val collected = mutableListOf<ReferralCandidate>()
         val sourcesUsed = mutableListOf<String>()
         val errors = mutableListOf<String>()
 
-        // 1. Existing contact attached to the job posting goes at #1
+        // Tier 2 (Immediate): Known posting email + any real verbatim email inside the fetched JD
         val knownEmail = jobContactEmail.trim()
         val knownName = jobContactName.trim()
         if (knownEmail.isNotBlank() || knownName.isNotBlank()) {
@@ -81,12 +92,32 @@ class ReferralFinder(
             sourcesUsed.add("Job Post Contact")
         }
 
+        if (jobDescription.isNotBlank()) {
+            extractEmailsFromJd(jobDescription)
+                .filterNot { it.equals(knownEmail, ignoreCase = true) }
+                .take(3)
+                .forEach { jdEmail ->
+                    collected.add(
+                        ReferralCandidate(
+                            name = jdEmail.substringBefore('@').replace('.', ' ').replace('_', ' '),
+                            title = "Recruiter / Contact (from JD)",
+                            company = cleanCompany,
+                            linkedInUrl = "",
+                            email = jdEmail,
+                            source = "JD Email",
+                            snippet = "Extracted verbatim from job description."
+                        )
+                    )
+                }
+        }
+
         if (cleanCompany.isBlank()) {
             return@withContext ReferralSearchResult(
                 candidates = collected,
                 linkedInSearchUrl = linkedInSearchUrl,
                 sourcesUsed = sourcesUsed.ifEmpty { listOf("LinkedIn Search Link") },
-                errors = listOf("Company name is missing for referral lookup.")
+                errors = listOf("Company name is missing for referral lookup."),
+                suggestedDmMessage = suggestedDm
             )
         }
 
@@ -121,10 +152,10 @@ class ReferralFinder(
             }
         }
 
-        // 4. Zero-key automatic public web discovery whenever Apollo + Serper returned < 3 contacts
+        // 4. Tier 1: Zero-key automatic public web discovery for referring/hiring posts & LinkedIn profiles
         if (collected.size < 3) {
             runCatching {
-                searchPublicWebPeople(cleanCompany, cleanRole)
+                searchPublicWebPeople(cleanCompany, cleanRole, cookieHeader)
             }.onSuccess { results ->
                 if (results.isNotEmpty()) {
                     collected.addAll(results)
@@ -153,8 +184,23 @@ class ReferralFinder(
             candidates = ranked,
             linkedInSearchUrl = linkedInSearchUrl,
             sourcesUsed = sourcesUsed,
-            errors = errors
+            errors = errors,
+            suggestedDmMessage = suggestedDm
         )
+    }
+
+    private fun extractEmailsFromJd(text: String): List<String> {
+        return Regex("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}")
+            .findAll(text)
+            .map { it.value.trim().trimEnd('.', ',', ';') }
+            .filter { email ->
+                val lower = email.lowercase(Locale.US)
+                !lower.endsWith(".png") && !lower.endsWith(".jpg") &&
+                    !lower.contains("example.com") && !lower.contains("sentry.io") &&
+                    !lower.contains("noreply") && !lower.contains("no-reply")
+            }
+            .distinct()
+            .toList()
     }
 
     /**
@@ -188,20 +234,27 @@ class ReferralFinder(
         return base + hasEmailBoost
     }
 
-    private fun searchPublicWebPeople(company: String, roleHint: String): List<ReferralCandidate> {
+    private fun searchPublicWebPeople(
+        company: String,
+        roleHint: String,
+        cookieHeader: String = ""
+    ): List<ReferralCandidate> {
         val rolePart = roleHint.split(" ").take(2).joinToString(" ").trim()
         val query = buildString {
-            append("site:linkedin.com/in \"").append(company).append("\" ")
-            append("(recruiter OR \"talent acquisition\" OR \"hiring manager\" OR \"engineering manager\"")
+            append("(site:linkedin.com/in OR site:linkedin.com/posts) \"").append(company).append("\" ")
+            append("(\"referring\" OR \"happy to refer\" OR recruiter OR \"talent acquisition\" OR \"hiring manager\" OR \"engineering manager\"")
             if (rolePart.isNotBlank()) append(" OR \"$rolePart\"")
             append(")")
         }
         val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("https://html.duckduckgo.com/html/?q=$encoded")
             .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
             .get()
-            .build()
+        if (cookieHeader.isNotBlank()) {
+            reqBuilder.addHeader("Cookie", cookieHeader)
+        }
+        val request = reqBuilder.build()
 
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {

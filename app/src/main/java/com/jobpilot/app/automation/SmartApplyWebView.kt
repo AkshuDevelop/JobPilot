@@ -2,11 +2,16 @@ package com.jobpilot.app.automation
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -171,6 +176,39 @@ class SmartApplyController {
         wv.evaluateJavascript(SCAN_FIELDS_JS) { raw ->
             val fields = parseJsStringArray(raw)
             onResult(fields)
+        }
+    }
+
+    /**
+     * Scans visible controls and returns compact JSON array `[{id, label, type, options}]`
+     * for AI field mapping across Google Forms, Internshala, Wellfound, Greenhouse, Lever, Ashby, LinkedIn, etc.
+     */
+    fun scanStructuredFields(onResult: (String) -> Unit) {
+        val wv = webView ?: run {
+            onResult("[]")
+            return
+        }
+        wv.evaluateJavascript(SCAN_STRUCTURED_FIELDS_JS) { raw ->
+            val decoded = if (raw != null && raw.startsWith("\"")) {
+                runCatching { JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault("[]")
+            } else {
+                raw ?: "[]"
+            }
+            onResult(if (decoded == "null") "[]" else decoded)
+        }
+    }
+
+    /**
+     * Clicks a non-submit multi-step button (`Next`, `Continue`, `Save & Continue`).
+     * Strictly refuses to click final `Submit`, `Apply Now`, or `Send Application` buttons.
+     */
+    fun clickNextStep(onResult: (Boolean) -> Unit) {
+        val wv = webView ?: run {
+            onResult(false)
+            return
+        }
+        wv.evaluateJavascript(CLICK_NEXT_STEP_JS) { raw ->
+            onResult(raw?.trim()?.equals("true", ignoreCase = true) == true)
         }
     }
 
@@ -398,6 +436,69 @@ class SmartApplyController {
               return JSON.stringify(out.slice(0, 35));
             })();
         """.trimIndent()
+
+        private val SCAN_STRUCTURED_FIELDS_JS = """
+            (function() {
+              const out = [];
+              const collectEls = (root, selector, arr) => {
+                if (!root || !root.querySelectorAll) return;
+                root.querySelectorAll(selector).forEach(el => arr.push(el));
+                root.querySelectorAll('*').forEach(node => {
+                  if (node.shadowRoot) collectEls(node.shadowRoot, selector, arr);
+                });
+              };
+              const getLabel = (el) => {
+                let label = '';
+                if (el.id) {
+                  const lbl = document.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
+                  if (lbl) label = lbl.innerText || lbl.textContent;
+                }
+                if (!label) {
+                  const item = el.closest && el.closest('[role="listitem"], [data-params]');
+                  if (item) {
+                    const h = item.querySelector('[role="heading"]');
+                    if (h) label = h.innerText || h.textContent;
+                  }
+                }
+                if (!label) label = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder'))) || el.name || el.id || '';
+                return (label || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+              };
+              const els = [];
+              collectEls(document, 'input, textarea, select, [role="textbox"], [contenteditable="true"]', els);
+              els.forEach((el, idx) => {
+                const type = (el.type || el.tagName || 'text').toLowerCase();
+                if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'password' || el.disabled) return;
+                const label = getLabel(el);
+                const id = el.id || el.name || ('field_' + idx);
+                let options = [];
+                if (el.tagName === 'SELECT') {
+                  options = Array.from(el.options || []).slice(0, 10).map(o => (o.text || o.value || '').trim()).filter(Boolean);
+                }
+                if (label || type === 'file') {
+                  out.push({ id: id, label: label || 'Resume Upload', type: type, options: options });
+                }
+              });
+              return JSON.stringify(out.slice(0, 30));
+            })();
+        """.trimIndent()
+
+        private val CLICK_NEXT_STEP_JS = """
+            (function() {
+              const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="button"]'));
+              const allow = /^(next|next step|continue|save & continue|save and continue|proceed)$/i;
+              const block = /(submit|apply now|send application|finish|confirm application)/i;
+              for (const b of btns) {
+                const txt = ((b.innerText || b.value || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
+                if (!txt || b.disabled) continue;
+                if (block.test(txt)) continue;
+                if (allow.test(txt)) {
+                  b.click();
+                  return true;
+                }
+              }
+              return false;
+            })();
+        """.trimIndent()
     }
 }
 
@@ -405,7 +506,8 @@ class SmartApplyController {
 fun rememberSmartApplyController(): SmartApplyController = remember { SmartApplyController() }
 
 /**
- * In-app HTTPS-only WebView for Smart Apply with progress indicator and manual Submit safeguard.
+ * In-app HTTPS-only WebView for Smart Apply with persistent cookies, automatic
+ * tailored PDF attachment via `onShowFileChooser`, progress indicator, and manual Submit safeguard.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -415,7 +517,9 @@ fun SmartApplyWebView(
     modifier: Modifier = Modifier,
     onProgressChange: (Int) -> Unit = {},
     onUrlChange: (String) -> Unit = {},
-    showManualSubmitNotice: Boolean = true
+    showManualSubmitNotice: Boolean = true,
+    tailoredPdfFile: File? = null,
+    onPdfAttached: (String) -> Unit = {}
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         if (showManualSubmitNotice) {
@@ -462,10 +566,38 @@ fun SmartApplyWebView(
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
 
+                    val cookieManager = CookieManager.getInstance()
+                    cookieManager.setAcceptCookie(true)
+                    cookieManager.setAcceptThirdPartyCookies(this, true)
+
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             progressState.intValue = newProgress
                             onProgressChange(newProgress)
+                        }
+
+                        override fun onShowFileChooser(
+                            webView: WebView?,
+                            filePathCallback: ValueCallback<Array<Uri>>?,
+                            fileChooserParams: FileChooserParams?
+                        ): Boolean {
+                            val pdf = tailoredPdfFile
+                            if (pdf != null && pdf.exists() && pdf.isFile) {
+                                val uri = runCatching {
+                                    FileProvider.getUriForFile(
+                                        ctx,
+                                        "${ctx.packageName}.fileprovider",
+                                        pdf
+                                    )
+                                }.getOrNull()
+                                if (uri != null) {
+                                    filePathCallback?.onReceiveValue(arrayOf(uri))
+                                    onPdfAttached(pdf.name)
+                                    return true
+                                }
+                            }
+                            filePathCallback?.onReceiveValue(null)
+                            return false
                         }
                     }
 
@@ -484,6 +616,7 @@ fun SmartApplyWebView(
                         }
 
                         override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                            CookieManager.getInstance().flush()
                             if (!pageUrl.isNullOrBlank()) onUrlChange(pageUrl)
                         }
                     }

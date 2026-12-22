@@ -19,18 +19,18 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,9 +39,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.jobpilot.app.automation.AiModelInfo
 import com.jobpilot.app.automation.GeminiClient
-import com.jobpilot.app.automation.GeminiModelInfo
 import com.jobpilot.app.data.db.ChatMessageEntity
+import com.jobpilot.app.data.model.AiProviderType
+import com.jobpilot.app.data.model.FilterCatalog
 import com.jobpilot.app.data.model.LocationClusterHelper
 import com.jobpilot.app.data.prefs.UserSettings
 import com.jobpilot.app.data.security.KeyVaultStatus
@@ -49,38 +51,94 @@ import com.jobpilot.app.ui.components.ArchitecturalCard
 import com.jobpilot.app.ui.components.PrimaryPillButton
 import com.jobpilot.app.ui.components.SecondaryPillButton
 import com.jobpilot.app.ui.components.SectionHeaderLabel
+import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
 import com.jobpilot.app.ui.theme.JobPilotTheme
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ApiKeysSheet(
     keyVaultStatus: KeyVaultStatus,
+    currentPrimaryProvider: AiProviderType,
+    currentNvidiaModel: String,
     currentGeminiModel: String,
+    currentAutoFallback: Boolean,
     onDismiss: () -> Unit,
-    onSaveKeys: (geminiKey: String, serperKey: String, apolloKey: String, geminiModel: String) -> Unit,
-    onTestGeminiKey: suspend (geminiKeyOverride: String, model: String) -> Result<String>,
-    onFetchLiveModels: suspend (geminiKeyOverride: String) -> Result<List<GeminiModelInfo>>,
+    onSaveKeys: (
+        primaryProvider: AiProviderType,
+        nvidiaKey: String,
+        nvidiaModel: String,
+        geminiKey: String,
+        geminiModel: String,
+        autoFallback: Boolean,
+        serperKey: String,
+        apolloKey: String
+    ) -> Unit,
+    onTestProviderKey: suspend (
+        provider: AiProviderType,
+        keyOverride: String,
+        model: String
+    ) -> Result<String>,
+    onFetchLiveModels: suspend (
+        provider: AiProviderType,
+        keyOverride: String
+    ) -> Result<List<AiModelInfo>>,
     onClearKeys: () -> Unit
 ) {
     val colors = JobPilotTheme.colors
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val providers = listOf(AiProviderType.NVIDIA_NIM, AiProviderType.GEMINI)
+    var selectedProvider by remember(currentPrimaryProvider) { mutableStateOf(currentPrimaryProvider) }
+    var autoFallback by remember(currentAutoFallback) { mutableStateOf(currentAutoFallback) }
+
+    var nvidiaInput by remember { mutableStateOf("") }
     var geminiInput by remember { mutableStateOf("") }
     var serperInput by remember { mutableStateOf("") }
     var apolloInput by remember { mutableStateOf("") }
-    var selectedModel by remember(currentGeminiModel) {
+
+    var nvidiaModel by remember(currentNvidiaModel) {
+        mutableStateOf(currentNvidiaModel.ifBlank { "nvidia/llama-3.3-nemotron-super-49b-v1.5" })
+    }
+    var geminiModel by remember(currentGeminiModel) {
         mutableStateOf(currentGeminiModel.ifBlank { GeminiClient.DEFAULT_MODEL })
     }
+
+    var modelSearch by remember { mutableStateOf("") }
+    var isFetchingModels by remember { mutableStateOf(false) }
+    var fetchedModels by remember { mutableStateOf<Map<AiProviderType, List<AiModelInfo>>>(emptyMap()) }
+    var fetchError by remember { mutableStateOf<String?>(null) }
+
     var isTesting by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var testSuccess by remember { mutableStateOf<Boolean?>(null) }
-    var isFetchingModels by remember { mutableStateOf(false) }
-    var liveModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var fetchModelsError by remember { mutableStateOf<String?>(null) }
+
+    val activeModel = if (selectedProvider == AiProviderType.NVIDIA_NIM) nvidiaModel else geminiModel
+    val activeKeyOverride = if (selectedProvider == AiProviderType.NVIDIA_NIM) nvidiaInput.trim() else geminiInput.trim()
+    val hasActiveKey = when (selectedProvider) {
+        AiProviderType.NVIDIA_NIM -> nvidiaInput.isNotBlank() || keyVaultStatus.hasNvidiaKey
+        AiProviderType.GEMINI -> geminiInput.isNotBlank() || keyVaultStatus.hasGeminiKey
+    }
+
+    val rawModelsList = fetchedModels[selectedProvider] ?: if (selectedProvider == AiProviderType.NVIDIA_NIM) {
+        listOf(
+            AiModelInfo("nvidia/llama-3.3-nemotron-super-49b-v1.5", "Nemotron Super 49B v1.5", isRecommended = true),
+            AiModelInfo("nvidia/llama-3.1-nemotron-ultra-253b-v1", "Nemotron Ultra 253B", isRecommended = true),
+            AiModelInfo("meta/llama-3.3-70b-instruct", "Llama 3.3 70B Instruct")
+        )
+    } else {
+        GeminiClient.SUPPORTED_MODELS.map { AiModelInfo(it, it, isRecommended = it == GeminiClient.DEFAULT_MODEL) }
+    }
+
+    val displayedModels = remember(rawModelsList, modelSearch) {
+        if (modelSearch.isBlank()) rawModelsList
+        else rawModelsList.filter {
+            it.id.contains(modelSearch, ignoreCase = true) ||
+                it.displayName.contains(modelSearch, ignoreCase = true)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -97,28 +155,26 @@ fun ApiKeysSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "BYO API Keys & Model",
+                text = "AI Providers & BYO Keys",
                 style = MaterialTheme.typography.headlineSmall,
                 color = colors.textPrimary
             )
             Text(
-                text = "Keys are encrypted locally with Android Keystore (AES-256). Nothing is bundled or sent to any third-party server.",
+                text = "Keys are encrypted locally with Android Keystore (AES-256). Nothing is hardcoded or sent to any third-party server.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary
             )
 
-            OutlinedTextField(
-                value = geminiInput,
-                onValueChange = { geminiInput = it },
-                label = {
-                    Text(
-                        if (keyVaultStatus.hasGeminiKey) "Gemini API Key (Active — leave blank to keep)"
-                        else "Gemini API Key (AI Studio)"
-                    )
-                },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            SectionHeaderLabel("Primary AI Provider")
+            SegmentedPillControl(
+                options = listOf("NVIDIA NIM", "Google Gemini"),
+                selectedIndex = providers.indexOf(selectedProvider).coerceAtLeast(0),
+                onSelect = {
+                    selectedProvider = providers[it]
+                    modelSearch = ""
+                    fetchError = null
+                    testMessage = null
+                }
             )
 
             Row(
@@ -126,72 +182,140 @@ fun ApiKeysSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                SectionHeaderLabel("Gemini Model")
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Auto-Fallback", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Text(
+                        text = "Fall back to the other configured provider on error or rate limit",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted
+                    )
+                }
+                Switch(
+                    checked = autoFallback,
+                    onCheckedChange = { autoFallback = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colors.ctaText,
+                        checkedTrackColor = colors.cta
+                    )
+                )
+            }
+
+            if (selectedProvider == AiProviderType.NVIDIA_NIM) {
+                OutlinedTextField(
+                    value = nvidiaInput,
+                    onValueChange = { nvidiaInput = it },
+                    label = {
+                        Text(
+                            if (keyVaultStatus.hasNvidiaKey) "NVIDIA API Key (Active — leave blank to keep)"
+                            else "NVIDIA API Key (integrate.api.nvidia.com)"
+                        )
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                OutlinedTextField(
+                    value = geminiInput,
+                    onValueChange = { geminiInput = it },
+                    label = {
+                        Text(
+                            if (keyVaultStatus.hasGeminiKey) "Gemini API Key (Active — leave blank to keep)"
+                            else "Gemini API Key (AI Studio)"
+                        )
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SectionHeaderLabel("${selectedProvider.label} Models")
                 Text(
                     text = if (isFetchingModels) "Fetching..." else "Fetch Live Models",
                     style = MaterialTheme.typography.labelLarge,
-                    color = colors.textPrimary,
-                    modifier = Modifier.clickable(
-                        enabled = !isFetchingModels && (geminiInput.isNotBlank() || keyVaultStatus.hasGeminiKey)
-                    ) {
+                    color = if (hasActiveKey) colors.textPrimary else colors.textMuted,
+                    modifier = Modifier.clickable(enabled = !isFetchingModels && hasActiveKey) {
                         isFetchingModels = true
-                        fetchModelsError = null
+                        fetchError = null
                         scope.launch {
-                            onFetchLiveModels(geminiInput.trim())
-                                .onSuccess { models ->
-                                    liveModels = models.map { it.id }
-                                    if (liveModels.isNotEmpty() && selectedModel !in liveModels) {
-                                        selectedModel = liveModels.first()
+                            onFetchLiveModels(selectedProvider, activeKeyOverride)
+                                .onSuccess { list ->
+                                    fetchedModels = fetchedModels + (selectedProvider to list)
+                                    if (list.isNotEmpty() && list.none { it.id == activeModel }) {
+                                        val firstId = list.first().id
+                                        if (selectedProvider == AiProviderType.NVIDIA_NIM) nvidiaModel = firstId
+                                        else geminiModel = firstId
                                     }
                                 }
                                 .onFailure { err ->
-                                    fetchModelsError = err.message ?: "Could not fetch live models"
+                                    fetchError = err.message ?: "Could not fetch live models"
                                 }
                             isFetchingModels = false
                         }
                     }
                 )
             }
-            if (!fetchModelsError.isNullOrBlank()) {
-                Text(
-                    text = fetchModelsError!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.amber
-                )
+
+            OutlinedTextField(
+                value = modelSearch,
+                onValueChange = { modelSearch = it },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                label = { Text("Search models...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (!fetchError.isNullOrBlank()) {
+                Text(text = fetchError!!, style = MaterialTheme.typography.bodySmall, color = colors.amber)
             }
-            val displayedModels = if (liveModels.isNotEmpty()) liveModels else GeminiClient.SUPPORTED_MODELS
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                displayedModels.forEach { model ->
-                    val active = selectedModel == model
+                displayedModels.take(18).forEach { model ->
+                    val active = activeModel == model.id
+                    val label = if (model.isRecommended) "★ ${model.displayName}" else model.displayName
                     StatusPill(
-                        text = model,
+                        text = label,
                         containerColor = if (active) colors.cta else colors.tile,
                         contentColor = if (active) colors.ctaText else colors.textPrimary,
-                        modifier = Modifier.clickable { selectedModel = model }
+                        modifier = Modifier.clickable {
+                            if (selectedProvider == AiProviderType.NVIDIA_NIM) nvidiaModel = model.id
+                            else geminiModel = model.id
+                        }
                     )
                 }
             }
+
             OutlinedTextField(
-                value = selectedModel,
-                onValueChange = { selectedModel = it.trim() },
-                label = { Text("Custom model ID (optional)") },
+                value = activeModel,
+                onValueChange = { raw ->
+                    val trimmed = raw.trim()
+                    if (selectedProvider == AiProviderType.NVIDIA_NIM) nvidiaModel = trimmed
+                    else geminiModel = trimmed
+                },
+                label = { Text("Selected / custom model ID") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
             SecondaryPillButton(
-                text = if (isTesting) "Testing Gemini..." else "Test Gemini Key",
+                text = if (isTesting) "Testing ${selectedProvider.label}..." else "Test Active Key",
                 leadingIcon = Icons.Outlined.CheckCircle,
-                enabled = !isTesting && (geminiInput.isNotBlank() || keyVaultStatus.hasGeminiKey),
+                enabled = !isTesting && hasActiveKey,
                 onClick = {
                     isTesting = true
                     testMessage = null
                     testSuccess = null
                     scope.launch {
-                        onTestGeminiKey(geminiInput.trim(), selectedModel.trim().ifBlank { GeminiClient.DEFAULT_MODEL })
+                        onTestProviderKey(selectedProvider, activeKeyOverride, activeModel)
                             .onSuccess { msg ->
                                 testSuccess = true
                                 testMessage = msg
@@ -221,13 +345,14 @@ fun ApiKeysSheet(
                 }
             }
 
+            SectionHeaderLabel("Optional Search & Referral Keys")
             OutlinedTextField(
                 value = serperInput,
                 onValueChange = { serperInput = it },
                 label = {
                     Text(
                         if (keyVaultStatus.hasSerperKey) "Serper API Key (Active — leave blank to keep)"
-                        else "Serper API Key (Optional — dorks & LinkedIn finder)"
+                        else "Serper API Key (dorks & LinkedIn finder)"
                     )
                 },
                 visualTransformation = PasswordVisualTransformation(),
@@ -241,7 +366,7 @@ fun ApiKeysSheet(
                 label = {
                     Text(
                         if (keyVaultStatus.hasApolloKey) "Apollo.io API Key (Active — leave blank to keep)"
-                        else "Apollo.io API Key (Optional — referral contacts)"
+                        else "Apollo.io API Key (referral contacts)"
                     )
                 },
                 visualTransformation = PasswordVisualTransformation(),
@@ -250,20 +375,24 @@ fun ApiKeysSheet(
             )
 
             PrimaryPillButton(
-                text = "Save Keys & Model",
+                text = "Save Keys & Provider",
                 leadingIcon = Icons.Outlined.Key,
                 onClick = {
                     onSaveKeys(
+                        selectedProvider,
+                        nvidiaInput.trim(),
+                        nvidiaModel.trim(),
                         geminiInput.trim(),
+                        geminiModel.trim().ifBlank { GeminiClient.DEFAULT_MODEL },
+                        autoFallback,
                         serperInput.trim(),
-                        apolloInput.trim(),
-                        selectedModel.trim().ifBlank { GeminiClient.DEFAULT_MODEL }
+                        apolloInput.trim()
                     )
                 },
                 modifier = Modifier.fillMaxWidth()
             )
             SecondaryPillButton(
-                text = "Clear Stored Keys",
+                text = "Clear All Stored Keys",
                 leadingIcon = Icons.Outlined.DeleteOutline,
                 onClick = onClearKeys,
                 modifier = Modifier.fillMaxWidth()
@@ -335,13 +464,15 @@ fun PastePostSheet(
 }
 
 data class JobFilterState(
-    val selectedDomains: Set<String> = emptySet(),      // empty = All
-    val selectedSeniorities: Set<String> = emptySet(),  // empty = All (multi-select: Internship, Fresher, Full-Time)
+    val selectedDomains: Set<String> = emptySet(),
+    val selectedJobTypes: Set<String> = emptySet(),
+    val selectedSeniorities: Set<String> = emptySet(),
     val source: String = "All",
     val sortBy: String = "Best Match"
 ) {
     fun activeCount(): Int =
         selectedDomains.size +
+            selectedJobTypes.size +
             selectedSeniorities.size +
             (if (source != "All") 1 else 0) +
             (if (sortBy != "Best Match") 1 else 0)
@@ -354,30 +485,45 @@ fun FilterSheet(
     filterState: JobFilterState,
     onDismiss: () -> Unit,
     onApply: (
+        country: String,
         preferredLocations: String,
         includeRemote: Boolean,
         expandNearby: Boolean,
-        minMatchScore: Int,
+        customDomains: Set<String>,
+        enabledSources: Set<String>,
         newFilterState: JobFilterState
     ) -> Unit
 ) {
     val colors = JobPilotTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var country by remember(settings.country) { mutableStateOf(settings.country.ifBlank { "India" }) }
     var locationsInput by remember(settings.preferredLocations) { mutableStateOf(settings.preferredLocations) }
     var includeRemote by remember(settings.includeRemote) { mutableStateOf(settings.includeRemote) }
     var expandNearby by remember(settings.expandNearbyCities) { mutableStateOf(settings.expandNearbyCities) }
-    var minScore by remember(settings.minMatchScore) { mutableFloatStateOf(settings.minMatchScore.toFloat()) }
 
     var selectedDomains by remember(filterState.selectedDomains) { mutableStateOf(filterState.selectedDomains) }
+    var customDomains by remember(settings.customDomains) { mutableStateOf(settings.customDomains) }
+    var customDomainInput by remember { mutableStateOf("") }
+    var domainSearch by remember { mutableStateOf("") }
+
+    var selectedJobTypes by remember(filterState.selectedJobTypes) { mutableStateOf(filterState.selectedJobTypes) }
     var selectedSeniorities by remember(filterState.selectedSeniorities) { mutableStateOf(filterState.selectedSeniorities) }
-    var source by remember(filterState.source) { mutableStateOf(filterState.source) }
+    var enabledSources by remember(settings.enabledSources) { mutableStateOf(settings.enabledSources) }
     var sortBy by remember(filterState.sortBy) { mutableStateOf(filterState.sortBy) }
 
-    val quickCities = listOf("Bangalore", "Delhi", "Hyderabad", "Mumbai", "Pune", "Chennai", "Kolkata", "Chandigarh")
-    val domains = listOf("AI / ML", "Android", "Backend", "Full-Stack", "Data", "DevOps")
-    val seniorities = listOf("Internship", "Fresher", "Full-Time")
-    val sources = listOf("All", "LinkedIn", "Internshala", "Instahyre", "Wellfound", "YC", "Naukri", "Unstop", "ATS", "Remote")
+    val quickCountries = listOf("India", "Global", "US", "UK", "Remote")
+    val quickCities = listOf("Bangalore", "Delhi", "Gurgaon", "Noida", "Hyderabad", "Mumbai", "Pune", "Chennai")
     val sorts = listOf("Best Match", "Newest", "Verified First")
+
+    val filteredTechDomains = remember(domainSearch) {
+        if (domainSearch.isBlank()) FilterCatalog.TECH_DOMAINS
+        else FilterCatalog.TECH_DOMAINS.filter { it.contains(domainSearch, ignoreCase = true) }
+    }
+    val filteredBusinessDomains = remember(domainSearch) {
+        if (domainSearch.isBlank()) FilterCatalog.BUSINESS_DOMAINS
+        else FilterCatalog.BUSINESS_DOMAINS.filter { it.contains(domainSearch, ignoreCase = true) }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -399,7 +545,7 @@ fun FilterSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Filter & Sort Radar",
+                    text = "Filters & Sources",
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.textPrimary
                 )
@@ -408,17 +554,19 @@ fun FilterSheet(
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.textSecondary,
                     modifier = Modifier.clickable {
-                        selectedDomains = emptySet()
-                        selectedSeniorities = emptySet()
-                        source = "All"
-                        sortBy = "Best Match"
-                        minScore = 0f
+                        country = "India"
                         includeRemote = true
                         expandNearby = true
+                        selectedDomains = emptySet()
+                        selectedJobTypes = emptySet()
+                        selectedSeniorities = emptySet()
+                        enabledSources = FilterCatalog.ALL_SOURCE_IDS
+                        sortBy = "Best Match"
                     }
                 )
             }
 
+            // Sort
             ArchitecturalCard(contentPadding = 16.dp) {
                 SectionHeaderLabel("Sort By")
                 Spacer(Modifier.height(6.dp))
@@ -436,88 +584,42 @@ fun FilterSheet(
                         )
                     }
                 }
-
-                Spacer(Modifier.height(12.dp))
-                SectionHeaderLabel("Domain (multi-select)")
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val allDomainsActive = selectedDomains.isEmpty()
-                    StatusPill(
-                        text = "All",
-                        containerColor = if (allDomainsActive) colors.cta else colors.tile,
-                        contentColor = if (allDomainsActive) colors.ctaText else colors.textPrimary,
-                        modifier = Modifier.clickable { selectedDomains = emptySet() }
-                    )
-                    domains.forEach { option ->
-                        val active = option in selectedDomains
-                        StatusPill(
-                            text = option,
-                            containerColor = if (active) colors.cta else colors.tile,
-                            contentColor = if (active) colors.ctaText else colors.textPrimary,
-                            modifier = Modifier.clickable {
-                                selectedDomains = if (active) selectedDomains - option else selectedDomains + option
-                            }
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                SectionHeaderLabel("Type / Seniority (multi-select)")
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val allSenActive = selectedSeniorities.isEmpty()
-                    StatusPill(
-                        text = "All",
-                        containerColor = if (allSenActive) colors.cta else colors.tile,
-                        contentColor = if (allSenActive) colors.ctaText else colors.textPrimary,
-                        modifier = Modifier.clickable { selectedSeniorities = emptySet() }
-                    )
-                    seniorities.forEach { option ->
-                        val active = option in selectedSeniorities
-                        StatusPill(
-                            text = option,
-                            containerColor = if (active) colors.cta else colors.tile,
-                            contentColor = if (active) colors.ctaText else colors.textPrimary,
-                            modifier = Modifier.clickable {
-                                selectedSeniorities = if (active) selectedSeniorities - option else selectedSeniorities + option
-                            }
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                SectionHeaderLabel("Source")
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    sources.forEach { option ->
-                        val active = source == option
-                        StatusPill(
-                            text = option,
-                            containerColor = if (active) colors.cta else colors.tile,
-                            contentColor = if (active) colors.ctaText else colors.textPrimary,
-                            modifier = Modifier.clickable { source = option }
-                        )
-                    }
-                }
             }
 
+            // Location
             ArchitecturalCard(contentPadding = 16.dp) {
+                SectionHeaderLabel("Location")
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = country,
+                    onValueChange = { country = it },
+                    label = { Text("Country") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    quickCountries.forEach { option ->
+                        val active = country.equals(option, ignoreCase = true)
+                        StatusPill(
+                            text = option,
+                            containerColor = if (active) colors.cta else colors.tile,
+                            contentColor = if (active) colors.ctaText else colors.textPrimary,
+                            modifier = Modifier.clickable { country = option }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = locationsInput,
                     onValueChange = { locationsInput = it },
                     label = { Text("Preferred cities (comma-separated)") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -543,7 +645,12 @@ fun FilterSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Include Remote roles", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Text(
+                        text = "Include Remote (eligible in $country)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
                     Switch(
                         checked = includeRemote,
                         onCheckedChange = { includeRemote = it },
@@ -553,7 +660,6 @@ fun FilterSheet(
                         )
                     )
                 }
-                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -563,11 +669,7 @@ fun FilterSheet(
                         Text("Expand nearby cities", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                         val hint = remember(locationsInput) { LocationClusterHelper.formatExpandedHint(locationsInput) }
                         if (hint.isNotBlank()) {
-                            Text(
-                                text = hint,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted
-                            )
+                            Text(text = hint, style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
                         }
                     }
                     Switch(
@@ -579,34 +681,193 @@ fun FilterSheet(
                         )
                     )
                 }
-                Spacer(Modifier.height(14.dp))
+            }
+
+            // Job Type & Seniority (separate multi-select!)
+            ArchitecturalCard(contentPadding = 16.dp) {
+                SectionHeaderLabel("Job Type (multi-select)")
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterCatalog.JOB_TYPES.forEach { option ->
+                        val active = option in selectedJobTypes
+                        StatusPill(
+                            text = option,
+                            containerColor = if (active) colors.cta else colors.tile,
+                            contentColor = if (active) colors.ctaText else colors.textPrimary,
+                            modifier = Modifier.clickable {
+                                selectedJobTypes = if (active) selectedJobTypes - option else selectedJobTypes + option
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                SectionHeaderLabel("Seniority (multi-select)")
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterCatalog.SENIORITY_LEVELS.forEach { option ->
+                        val active = option in selectedSeniorities
+                        StatusPill(
+                            text = option,
+                            containerColor = if (active) colors.cta else colors.tile,
+                            contentColor = if (active) colors.ctaText else colors.textPrimary,
+                            modifier = Modifier.clickable {
+                                selectedSeniorities = if (active) selectedSeniorities - option else selectedSeniorities + option
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Domains (searchable + custom)
+            ArchitecturalCard(contentPadding = 16.dp) {
+                SectionHeaderLabel("Domains")
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = domainSearch,
+                    onValueChange = { domainSearch = it },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                    label = { Text("Search domains...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                if (filteredTechDomains.isNotEmpty()) {
+                    Text("Tech & Design", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        filteredTechDomains.forEach { option ->
+                            val active = option in selectedDomains
+                            StatusPill(
+                                text = option,
+                                containerColor = if (active) colors.cta else colors.tile,
+                                contentColor = if (active) colors.ctaText else colors.textPrimary,
+                                modifier = Modifier.clickable {
+                                    selectedDomains = if (active) selectedDomains - option else selectedDomains + option
+                                }
+                            )
+                        }
+                    }
+                }
+                if (filteredBusinessDomains.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Business & Creative", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        filteredBusinessDomains.forEach { option ->
+                            val active = option in selectedDomains
+                            StatusPill(
+                                text = option,
+                                containerColor = if (active) colors.cta else colors.tile,
+                                contentColor = if (active) colors.ctaText else colors.textPrimary,
+                                modifier = Modifier.clickable {
+                                    selectedDomains = if (active) selectedDomains - option else selectedDomains + option
+                                }
+                            )
+                        }
+                    }
+                }
+                if (customDomains.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Custom", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        customDomains.forEach { option ->
+                            val active = option in selectedDomains
+                            StatusPill(
+                                text = option,
+                                containerColor = if (active) colors.cta else colors.tile,
+                                contentColor = if (active) colors.ctaText else colors.textPrimary,
+                                modifier = Modifier.clickable {
+                                    selectedDomains = if (active) selectedDomains - option else selectedDomains + option
+                                }
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Minimum match score", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                    Text("${minScore.roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                    OutlinedTextField(
+                        value = customDomainInput,
+                        onValueChange = { customDomainInput = it },
+                        label = { Text("+ Add custom domain") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SecondaryPillButton(
+                        text = "Add",
+                        enabled = customDomainInput.isNotBlank(),
+                        onClick = {
+                            val clean = customDomainInput.trim()
+                            customDomains = customDomains + clean
+                            selectedDomains = selectedDomains + clean
+                            customDomainInput = ""
+                        }
+                    )
                 }
-                Slider(
-                    value = minScore,
-                    onValueChange = { minScore = it },
-                    valueRange = 0f..90f,
-                    steps = 8
-                )
+            }
+
+            // Honest Sources
+            ArchitecturalCard(contentPadding = 16.dp) {
+                SectionHeaderLabel("Sources")
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterCatalog.ALL_SOURCES.forEach { src ->
+                        val active = src.id in enabledSources
+                        val portal = src.portalType
+                        val statusTag = when {
+                            portal != null && portal.name in settings.connectedPortals -> " · Connected"
+                            portal != null -> " · Sign in"
+                            else -> " · Active"
+                        }
+                        StatusPill(
+                            text = "${src.label}$statusTag",
+                            containerColor = if (active) colors.cta else colors.tile,
+                            contentColor = if (active) colors.ctaText else colors.textPrimary,
+                            modifier = Modifier.clickable {
+                                enabledSources = if (active) enabledSources - src.id else enabledSources + src.id
+                            }
+                        )
+                    }
+                }
             }
 
             PrimaryPillButton(
                 text = "Apply Filters",
                 onClick = {
                     onApply(
+                        country.trim().ifBlank { "India" },
                         locationsInput.trim(),
                         includeRemote,
                         expandNearby,
-                        minScore.roundToInt(),
+                        customDomains,
+                        enabledSources,
                         JobFilterState(
                             selectedDomains = selectedDomains,
+                            selectedJobTypes = selectedJobTypes,
                             selectedSeniorities = selectedSeniorities,
-                            source = source,
+                            source = "All",
                             sortBy = sortBy
                         )
                     )
@@ -651,10 +912,7 @@ fun ChatHistorySheet(
                     color = colors.textPrimary
                 )
                 if (messages.isNotEmpty()) {
-                    SecondaryPillButton(
-                        text = "Clear",
-                        onClick = onClearHistory
-                    )
+                    SecondaryPillButton(text = "Clear", onClick = onClearHistory)
                 }
             }
 

@@ -2,13 +2,13 @@ package com.jobpilot.app.automation
 
 import android.content.Context
 import com.jobpilot.app.data.db.JobEntity
+import com.jobpilot.app.data.model.AiProviderType
 import com.jobpilot.app.data.model.GeminiEvaluationResult
 import com.jobpilot.app.data.model.ResumeProfileData
 import com.jobpilot.app.data.security.SecureKeyVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
@@ -26,17 +26,12 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 
 /**
- * Live Gemini model metadata returned by [GeminiClient.fetchAvailableModels].
+ * Source-compatibility alias: Gemini model discovery now returns the unified [AiModelInfo].
  */
-@Serializable
-data class GeminiModelInfo(
-    val id: String,
-    val displayName: String,
-    val description: String = ""
-)
+typealias GeminiModelInfo = AiModelInfo
 
 /**
- * Single-call Gemini client using BYO API key from [SecureKeyVault].
+ * Single-call Gemini client implementing [AiProvider] using BYO API key from [SecureKeyVault].
  * Default model: `gemini-3.5-flash-lite` (switchable via [activeModel] / [setModel]).
  * Includes automatic retry + backoff on HTTP 503/429/5xx/timeouts and single fallback
  * to healthy sibling flash models, plus strict candidate identity guardrails.
@@ -46,12 +41,15 @@ class GeminiClient(
     private val httpClient: OkHttpClient,
     private val json: Json,
     private val keyVault: SecureKeyVault
-) {
+) : AiProvider {
+
+    override val type: AiProviderType = AiProviderType.GEMINI
+
     @Volatile
-    var activeModel: String = DEFAULT_MODEL
+    override var activeModel: String = DEFAULT_MODEL
         private set
 
-    fun setModel(model: String) {
+    override fun setModel(model: String) {
         val cleaned = model.trim()
         if (cleaned.isNotBlank()) {
             // Silently migrate legacy Gemini 2.0/2.5 model IDs so old saved prefs never 404 or stall
@@ -93,7 +91,7 @@ class GeminiClient(
     /**
      * Discovers all live `generateContent`-capable models available to the user's API key.
      */
-    suspend fun fetchAvailableModels(): Result<List<GeminiModelInfo>> = withContext(Dispatchers.IO) {
+    override suspend fun fetchAvailableModels(): Result<List<AiModelInfo>> = withContext(Dispatchers.IO) {
         val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
         val url = "$GEMINI_BASE_URL/models?key=$apiKey"
         val request = Request.Builder().url(url).get().build()
@@ -123,11 +121,17 @@ class GeminiClient(
 
                     val displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { id }
                     val description = obj["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().take(120)
-                    GeminiModelInfo(id = id, displayName = displayName, description = description)
+                    AiModelInfo(
+                        id = id,
+                        displayName = displayName,
+                        description = description,
+                        provider = AiProviderType.GEMINI.label,
+                        isRecommended = id == DEFAULT_MODEL
+                    )
                 }.distinctBy { it.id }
 
                 val sorted = parsed.sortedWith(
-                    compareBy<GeminiModelInfo> { modelPriority(it.id) }
+                    compareBy<AiModelInfo> { modelPriority(it.id) }
                         .thenByDescending { it.id }
                 )
                 Result.success(sorted)
@@ -159,11 +163,11 @@ class GeminiClient(
      *
      * Enforces a HARD IDENTITY GUARD so Gemini never hallucinates another person's name/email.
      */
-    suspend fun evaluateAndTailorJob(
+    override suspend fun evaluateAndTailorJob(
         job: JobEntity,
         masterResume: ResumeProfileData,
         benchmarkContext: String,
-        masterResumeRawText: String = ""
+        masterResumeRawText: String
     ): Result<GeminiEvaluationResult> = withContext(Dispatchers.IO) {
         val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
         val realName = EmailDraftBuilder.resolveRealName(masterResume, "", keyVault.gmailAccountEmail)
@@ -321,7 +325,7 @@ class GeminiClient(
      * Parses raw text extracted from the user's Master Resume PDF ONCE into structured JSON.
      * Result is cached in Room DB (`resume_profile`) to avoid repeated LLM token spend.
      */
-    suspend fun parseMasterResumeText(rawText: String): Result<ResumeProfileData> = withContext(Dispatchers.IO) {
+    override suspend fun parseMasterResumeText(rawText: String): Result<ResumeProfileData> = withContext(Dispatchers.IO) {
         val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
 
         val prompt = buildString {
@@ -350,7 +354,7 @@ class GeminiClient(
     /**
      * Lightweight assistant reply for the Home chat composer using BYO Gemini key.
      */
-    suspend fun chatWithAssistant(
+    override suspend fun chatWithAssistant(
         userMessage: String,
         contextSummary: String
     ): Result<String> = withContext(Dispatchers.IO) {
@@ -378,7 +382,7 @@ class GeminiClient(
     /**
      * Optional AI boost for filling unknown Smart Apply WebView form fields truthfully.
      */
-    suspend fun buildAutofillValues(
+    override suspend fun buildAutofillValues(
         fieldsSummary: String,
         masterResume: ResumeProfileData,
         job: JobEntity?
@@ -424,11 +428,26 @@ class GeminiClient(
         }
     }
 
+    override suspend fun generateJsonCompletion(
+        systemPrompt: String,
+        userPrompt: String,
+        temperature: Double
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
+        executeGenerateContentWithResilience(
+            apiKey = apiKey,
+            systemInstruction = systemPrompt,
+            userPrompt = userPrompt,
+            jsonMode = true,
+            temperature = temperature
+        ).map { it.first }
+    }
+
     /**
      * Sends a tiny JSON ping to the selected model (with automatic fallback reporting)
      * and reports which model answered + latency.
      */
-    suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
+    override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
         val primary = activeModel.ifBlank { DEFAULT_MODEL }
         val startMs = System.currentTimeMillis()

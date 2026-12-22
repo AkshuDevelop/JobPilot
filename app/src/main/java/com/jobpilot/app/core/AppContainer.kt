@@ -1,11 +1,13 @@
 package com.jobpilot.app.core
 
 import android.content.Context
+import com.jobpilot.app.automation.AiRouter
 import com.jobpilot.app.automation.AtsPdfBuilder
 import com.jobpilot.app.automation.GeminiClient
 import com.jobpilot.app.automation.GmailAuthManager
 import com.jobpilot.app.automation.GmailSender
 import com.jobpilot.app.automation.KeywordBenchmarker
+import com.jobpilot.app.automation.NvidiaNimClient
 import com.jobpilot.app.automation.ReferralFinder
 import com.jobpilot.app.automation.ResumeParser
 import com.jobpilot.app.automation.TailoringPipeline
@@ -16,6 +18,8 @@ import com.jobpilot.app.data.network.SerperClient
 import com.jobpilot.app.data.prefs.AppPreferences
 import com.jobpilot.app.data.repo.JobPilotRepository
 import com.jobpilot.app.data.security.SecureKeyVault
+import com.jobpilot.app.data.work.PreGenerationWorker
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -61,6 +65,19 @@ class AppContainer(context: Context) {
         keyVault = keyVault
     )
 
+    val nvidiaClient: NvidiaNimClient = NvidiaNimClient(
+        context = appContext,
+        httpClient = httpClient,
+        json = json,
+        keyVault = keyVault
+    )
+
+    val aiRouter: AiRouter = AiRouter(
+        geminiClient = geminiClient,
+        nvidiaClient = nvidiaClient,
+        keyVault = keyVault
+    )
+
     val resumeParser: ResumeParser = ResumeParser(
         context = appContext,
         geminiClient = geminiClient,
@@ -80,8 +97,31 @@ class AppContainer(context: Context) {
         geminiClient = geminiClient,
         keywordBenchmarker = keywordBenchmarker,
         atsPdfBuilder = atsPdfBuilder,
-        json = json
+        json = json,
+        aiRouter = aiRouter
     )
+
+    init {
+        PreGenerationWorker.preGenRunner = { _, jobId ->
+            val job = repository.getJobById(jobId)
+            val profile = repository.resumeProfile.firstOrNull()
+            val settings = preferences.settings.firstOrNull()
+            val hasAiKey = keyVault.hasNvidiaKey() || keyVault.hasGeminiKey()
+            if (job != null && profile != null && hasAiKey && settings != null) {
+                aiRouter.primaryProvider = settings.primaryAiProvider
+                aiRouter.autoFallback = settings.aiAutoFallback
+                nvidiaClient.setModel(settings.nvidiaModel)
+                geminiClient.setModel(settings.geminiModel)
+                tailoringPipeline.ensureTailoredApplication(job, settings.applicantProfile)
+            }
+        }
+        repository.onQualifyingJobsDiscovered = { jobs ->
+            val ids = jobs.take(3).map { it.id }.filter { it > 0L }
+            if (ids.isNotEmpty()) {
+                PreGenerationWorker.enqueue(appContext, ids)
+            }
+        }
+    }
 
     val gmailAuthManager: GmailAuthManager = GmailAuthManager(
         context = appContext,

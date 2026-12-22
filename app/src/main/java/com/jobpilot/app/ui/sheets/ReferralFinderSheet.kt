@@ -36,7 +36,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jobpilot.app.automation.ReferralSearchResult
@@ -56,10 +58,12 @@ fun ReferralFinderSheet(
     job: JobEntity,
     onDismiss: () -> Unit,
     onSearch: suspend (company: String, roleHint: String, contactEmail: String, contactName: String) -> ReferralSearchResult,
-    onSelectCandidate: (ReferralCandidate) -> Unit
+    onSelectCandidate: (ReferralCandidate) -> Unit,
+    onOpenLinkedInAuthenticated: (url: String) -> Unit = {}
 ) {
     val colors = JobPilotTheme.colors
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var isLoading by remember { mutableStateOf(true) }
@@ -234,12 +238,28 @@ fun ReferralFinderSheet(
                 } else {
                     ArchitecturalCard(contentPadding = 16.dp, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "No public contacts found automatically for ${job.company.ifBlank { "this company" }} yet. Tap below to draft a general outreach note or open LinkedIn.",
+                            text = "No verified recruiter email found automatically for ${job.company.ifBlank { "this company" }}. Copy the pre-written DM below and open LinkedIn People search.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
-                        Spacer(Modifier.height(10.dp))
-                        PrimaryPillButton(
+                        val dmUrl = searchResult?.linkedInSearchUrl.orEmpty()
+                        val dmText = searchResult?.suggestedDmMessage.orEmpty()
+                        if (dmUrl.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            PrimaryPillButton(
+                                text = "Find Referrers on LinkedIn",
+                                leadingIcon = Icons.Outlined.OpenInBrowser,
+                                onClick = {
+                                    if (dmText.isNotBlank()) {
+                                        clipboard.setText(AnnotatedString(dmText))
+                                    }
+                                    onOpenLinkedInAuthenticated(dmUrl)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryPillButton(
                             text = "Draft General Referral",
                             leadingIcon = Icons.Outlined.AutoAwesome,
                             onClick = {
@@ -248,7 +268,7 @@ fun ReferralFinderSheet(
                                         name = "Hiring Team",
                                         title = job.title,
                                         company = job.company,
-                                        linkedInUrl = searchResult?.linkedInSearchUrl.orEmpty(),
+                                        linkedInUrl = dmUrl,
                                         email = job.contactEmail,
                                         source = "Template",
                                         snippet = ""

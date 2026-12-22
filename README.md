@@ -8,10 +8,10 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.3.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
 [![minSdk](https://img.shields.io/badge/Android-API_26%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
-[![Release](https://img.shields.io/badge/Release-v0.4.0-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/AkshuDevelop/JobPilot/releases/tag/v0.4.0)
+[![Release](https://img.shields.io/badge/Release-v0.9.0-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/AkshuDevelop/JobPilot/releases/tag/v0.9.0)
 [![License](https://img.shields.io/badge/License-Open_Source-181817?style=for-the-badge)](LICENSE)
 
-[**Download JobPilot v0.4.0 APK**](https://github.com/AkshuDevelop/JobPilot/releases/latest) · [Changelog](CHANGELOG.md) · [Report Issue](https://github.com/AkshuDevelop/JobPilot/issues)
+[**Download JobPilot v0.9.0 APK**](https://github.com/AkshuDevelop/JobPilot/releases/latest) · [Changelog](CHANGELOG.md) · [Report Issue](https://github.com/AkshuDevelop/JobPilot/issues)
 
 </div>
 
@@ -21,16 +21,16 @@
 
 | Area | What You Get |
 | --- | --- |
-| **4-Tab Native UI** | **Home** (discovery feed, quick-paste, saved/verified pills), **Apps** (`Ready [N]` / `In Progress [N]` / `Sent [N]` pipeline with count bubbles), **Referrals** (auto-ranked contact finder), and **Profile** (BYO keys, live SHA-1, locations, preferences). |
-| **AI Resume Tailor Engine** | Loads `assets/resume-tailor-skill.md` as Gemini's system instruction (default `gemini-3.5-flash-lite`, **Fetch Live Models**, auto-retry + fallback on `503`/`429`). Preserves up to 4 projects & 3 bullets before trimming and enforces a **Hard Identity Guard** so your real name/email are never hallucinated. |
-| **ATS-Proof 1-Page PDF** | Generated on-device with `android.graphics.pdf.PdfDocument` — single-column, pure black-on-white, hard `>= 10 pt` body and `>= 0.5 in` (`36 pt`) margin floor with logged trimming. |
-| **Full-Screen Smart Apply** | Smooth scrollable full-screen `Dialog` hosting an HTTPS-only WebView (auto-tailors if needed, never auto-clicks Submit) + **Send Email** tab always pre-populated with human-sounding drafts via `EmailDraftBuilder`. |
-| **Automated Referral Finder** | Combines job contact metadata, optional **Apollo.io**, Serper LinkedIn dorks, and zero-key DuckDuckGo LinkedIn discovery — auto-ranked by role relevance with 1-tap **Draft Referral** and explicit approval gating. |
-| **Swipe-to-Delete** | Bi-directional left/right swipe with smooth red gradient reveal on both **Home** and **Applications**. |
-| **Data-Aware Assistant** | Full-screen keyboard-safe (`imePadding()`) copilot grounded in your live Room DB jobs, scores, Master Resume, and filters — with instant local categorization fallback when offline or rate-limited. |
-| **India & Startup Discovery** | Direct ATS boards (Greenhouse, Lever, Ashby), zero-key search across **YC (`workatastartup.com`)**, **Instahyre**, **Internshala**, **Wellfound**, **Naukri**, **Unstop**, **LinkedIn Jobs**, plus **Remotive**, **Arbeitnow**, **Jobicy**, and **RemoteOK**. |
-| **Smart Filtering & Safety** | Strict non-tech role exclusion (`isRelevantToTargetRoles`), scam/validity checker (`Verified` / `Caution` / `Likely Scam`), nearby metro-cluster amalgamation (`Delhi → Gurgaon, Noida, NCR`), and multi-facet `FilterSheet` (domain, seniority, source, sort, min score). |
-| **5-Hour Job Alerts** | Periodic **WorkManager** background scanning every 5 hours with rich Android `BigTextStyle` notifications (non-destructive Room DB `MIGRATION_1_2` preserves all user data). |
+| **4-Tab Native UI** | **Home** (discovery feed, quick-paste, saved/verified pills), **Apps** (`Ready [N]` / `In Progress [N]` / `Sent [N]` pipeline with count bubbles), **Referrals** (3-tier contact finder + LinkedIn DM flow), and **Profile** (NVIDIA NIM + Gemini keys, Connected Portals, live SHA-1, locations). |
+| **NVIDIA NIM + Gemini Router** | Primary provider toggle (**NVIDIA NIM** default `nvidia/llama-3.3-nemotron-super-49b-v1.5` \| **Google Gemini** `gemini-3.5-flash-lite`) with searchable live model picker, encrypted keys, and automatic cross-provider fallback on error or rate limit. |
+| **Immutable Entity Lock** | `ResumeEntityLock` locks identity, education, project titles/links/stacks, and experience companies/dates verbatim; auto-corrects proper-noun typos (`PeerLing` → `PeerLink`); and strips unevidenced skills not backed by rendered bullets. |
+| **Connected Portals** | In-app WebView login (`PortalLoginSheet`) with persistent cookies for **LinkedIn, Internshala, Naukri, Wellfound, Instahyre, and Unstop** — auto-detects session cookies and passes them to JD fetching and Smart Apply. |
+| **Universal Smart Apply** | Persistent cookies, automatic tailored PDF attachment via `onShowFileChooser`, structured field schema scanning, React/Vue/Angular native setter autofill, non-submit **`Next Step`** navigation, and pre-populated **Send Email** drafts. |
+| **Individual Listings & Full JDs** | `JobUrlFilter` rejects search/directory/aggregator URLs and `"167 jobs in ..."` titles; `JdPageFetcher` (Jsoup) fetches full JDs, verbatim recruiter emails, and required years of experience. |
+| **Geo + Seniority Gates** | Hard-rejects foreign-only remote roles (US/EU/UK/Canada/LATAM/EMEA) for India users and `Senior`/`Staff`/`Lead`/`3+ yrs` roles when targeting `Student / Intern` or `Fresher (0–1 yr)`. |
+| **Redesigned Multi-Facet Filters** | Country selector, Preferred Cities, separate multi-select **Job Type** & **Seniority**, searchable 19-domain catalog with **`+ Add custom domain`**, and honest **Sources** badges (`Connected` / `Sign in` / `Active`). |
+| **3-Tier Referral Finder** | Live hiring/referral post search, verbatim JD email extraction, and 1-tap **Find Referrers on LinkedIn** with auto-copied human DM drafts (zero hallucinated emails). |
+| **5-Hour Alerts & Pre-Gen** | Periodic **WorkManager** scanning every 5 hours with rich Android notifications + `PreGenerationWorker` preparing tailored PDFs and drafts in the background. |
 
 ---
 
@@ -68,6 +68,16 @@ flowchart LR
 ## BYO Setup Guide
 
 All API keys are stored locally in `EncryptedSharedPreferences` (AES-256-GCM MasterKey). Nothing is hardcoded or shipped in the APK.
+
+<details>
+<summary><b>0. NVIDIA NIM API Key (Recommended Primary Provider)</b></summary>
+
+1. Visit [build.nvidia.com](https://build.nvidia.com/) and generate a free API key (`nvapi-...`).
+2. Open **JobPilot -> Profile -> API Keys**, choose **NVIDIA NIM** as the Primary Provider, and paste it into **NVIDIA API Key**.
+3. Tap **Fetch Live Models** (endpoint: `integrate.api.nvidia.com/v1/models`) — Nemotron models are pinned at the top (default: `nvidia/llama-3.3-nemotron-super-49b-v1.5`).
+4. Keep **Auto-Fallback** enabled so JobPilot transparently falls back to Google Gemini if a provider rate-limits or errors.
+
+</details>
 
 <details>
 <summary><b>1. Gemini API Key (Google AI Studio)</b></summary>

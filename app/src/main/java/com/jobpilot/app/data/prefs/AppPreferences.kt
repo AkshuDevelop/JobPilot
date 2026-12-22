@@ -8,9 +8,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.jobpilot.app.data.model.AiProviderType
 import com.jobpilot.app.data.model.AppearanceMode
 import com.jobpilot.app.data.model.ApplicantProfile
+import com.jobpilot.app.data.model.FilterCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -25,10 +28,19 @@ private val Context.jobPilotDataStore: DataStore<Preferences> by preferencesData
 
 data class UserSettings(
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    val country: String = DEFAULT_COUNTRY,
     val preferredLocations: String = DEFAULT_PREFERRED_LOCATIONS,
     val includeRemote: Boolean = true,
     val expandNearbyCities: Boolean = true,
+    val primaryAiProvider: AiProviderType = AiProviderType.NVIDIA_NIM,
+    val nvidiaModel: String = DEFAULT_NVIDIA_MODEL,
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
+    val aiAutoFallback: Boolean = true,
+    val customDomains: Set<String> = emptySet(),
+    val enabledSources: Set<String> = FilterCatalog.ALL_SOURCE_IDS,
+    val connectedPortals: Set<String> = emptySet(),
+    val selectedJobTypes: Set<String> = emptySet(),
+    val selectedSeniorities: Set<String> = emptySet(),
     val dailyEmailCap: Int = DEFAULT_DAILY_EMAIL_CAP,
     val emailsSentToday: Int = 0,
     val lastEmailResetDay: String = currentDayString(),
@@ -39,12 +51,14 @@ data class UserSettings(
     val applicantProfile: ApplicantProfile = ApplicantProfile()
 ) {
     companion object {
+        const val DEFAULT_COUNTRY = "India"
         const val DEFAULT_DAILY_EMAIL_CAP = 25
         const val DEFAULT_PREFERRED_LOCATIONS = "Bangalore, Delhi, Hyderabad, Mumbai, Pune"
+        const val DEFAULT_NVIDIA_MODEL = "nvidia/llama-3.3-nemotron-super-49b-v1.5"
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_TARGET_ROLES =
             "AI Engineer, ML Intern, GenAI LLM Intern, Data Science Intern, Android Developer, Kotlin Engineer, Software Engineer Intern, SDE Fresher, Backend Developer, Full-Stack Developer, Python Developer, DevOps Intern, Research Intern"
-        const val DEFAULT_MIN_MATCH_SCORE = 60
+        const val DEFAULT_MIN_MATCH_SCORE = 0
 
         fun currentDayString(): String = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
     }
@@ -70,15 +84,11 @@ class AppPreferences(private val context: Context) {
                 0
             }
 
-            val rawModel = prefs[KEY_GEMINI_MODEL]?.trim().orEmpty()
-            val normalizedModel = if (
-                rawModel.isBlank() ||
-                rawModel.startsWith("gemini-2.0", ignoreCase = true) ||
-                rawModel.startsWith("gemini-2.5-flash", ignoreCase = true)
-            ) {
+            val rawGeminiModel = prefs[KEY_GEMINI_MODEL]?.trim().orEmpty()
+            val normalizedGeminiModel = if (rawGeminiModel.isBlank() || rawGeminiModel.equals("gemini-2.5-flash", ignoreCase = true)) {
                 UserSettings.DEFAULT_GEMINI_MODEL
             } else {
-                rawModel
+                rawGeminiModel
             }
 
             val profileJson = prefs[KEY_APPLICANT_PROFILE_JSON].orEmpty()
@@ -91,11 +101,22 @@ class AppPreferences(private val context: Context) {
 
             UserSettings(
                 appearanceMode = AppearanceMode.fromString(prefs[KEY_APPEARANCE_MODE]),
+                country = prefs[KEY_COUNTRY]?.takeIf { it.isNotBlank() } ?: UserSettings.DEFAULT_COUNTRY,
                 preferredLocations = prefs[KEY_PREFERRED_LOCATIONS]?.takeIf { it.isNotBlank() }
                     ?: UserSettings.DEFAULT_PREFERRED_LOCATIONS,
                 includeRemote = prefs[KEY_INCLUDE_REMOTE] ?: true,
                 expandNearbyCities = prefs[KEY_EXPAND_NEARBY_CITIES] ?: true,
-                geminiModel = normalizedModel,
+                primaryAiProvider = AiProviderType.fromString(prefs[KEY_PRIMARY_AI_PROVIDER]),
+                nvidiaModel = prefs[KEY_NVIDIA_MODEL]?.takeIf { it.isNotBlank() }
+                    ?: UserSettings.DEFAULT_NVIDIA_MODEL,
+                geminiModel = normalizedGeminiModel,
+                aiAutoFallback = prefs[KEY_AI_AUTO_FALLBACK] ?: true,
+                customDomains = prefs[KEY_CUSTOM_DOMAINS] ?: emptySet(),
+                enabledSources = prefs[KEY_ENABLED_SOURCES]?.takeIf { it.isNotEmpty() }
+                    ?: FilterCatalog.ALL_SOURCE_IDS,
+                connectedPortals = prefs[KEY_CONNECTED_PORTALS] ?: emptySet(),
+                selectedJobTypes = prefs[KEY_SELECTED_JOB_TYPES] ?: emptySet(),
+                selectedSeniorities = prefs[KEY_SELECTED_SENIORITIES] ?: emptySet(),
                 dailyEmailCap = (prefs[KEY_DAILY_EMAIL_CAP] ?: UserSettings.DEFAULT_DAILY_EMAIL_CAP).coerceIn(1, 200),
                 emailsSentToday = sentToday.coerceAtLeast(0),
                 lastEmailResetDay = today,
@@ -114,6 +135,10 @@ class AppPreferences(private val context: Context) {
         dataStore.edit { it[KEY_APPEARANCE_MODE] = mode.name }
     }
 
+    suspend fun setCountry(country: String) {
+        dataStore.edit { it[KEY_COUNTRY] = country.trim().ifBlank { UserSettings.DEFAULT_COUNTRY } }
+    }
+
     suspend fun setPreferredLocations(locations: String) {
         dataStore.edit { it[KEY_PREFERRED_LOCATIONS] = locations.trim() }
     }
@@ -126,6 +151,16 @@ class AppPreferences(private val context: Context) {
         dataStore.edit { it[KEY_EXPAND_NEARBY_CITIES] = enabled }
     }
 
+    suspend fun setPrimaryAiProvider(provider: AiProviderType) {
+        dataStore.edit { it[KEY_PRIMARY_AI_PROVIDER] = provider.name }
+    }
+
+    suspend fun setNvidiaModel(model: String) {
+        dataStore.edit {
+            it[KEY_NVIDIA_MODEL] = model.trim().ifBlank { UserSettings.DEFAULT_NVIDIA_MODEL }
+        }
+    }
+
     suspend fun setGeminiModel(model: String) {
         val cleaned = model.trim()
         dataStore.edit {
@@ -135,6 +170,34 @@ class AppPreferences(private val context: Context) {
                 cleaned
             }
         }
+    }
+
+    suspend fun setAiAutoFallback(enabled: Boolean) {
+        dataStore.edit { it[KEY_AI_AUTO_FALLBACK] = enabled }
+    }
+
+    suspend fun setCustomDomains(domains: Set<String>) {
+        dataStore.edit { it[KEY_CUSTOM_DOMAINS] = domains.map { d -> d.trim() }.filter { d -> d.isNotBlank() }.toSet() }
+    }
+
+    suspend fun setEnabledSources(sources: Set<String>) {
+        dataStore.edit { it[KEY_ENABLED_SOURCES] = sources }
+    }
+
+    suspend fun setPortalConnected(portalName: String, connected: Boolean) {
+        dataStore.edit { prefs ->
+            val current = (prefs[KEY_CONNECTED_PORTALS] ?: emptySet()).toMutableSet()
+            if (connected) current.add(portalName) else current.remove(portalName)
+            prefs[KEY_CONNECTED_PORTALS] = current
+        }
+    }
+
+    suspend fun setSelectedJobTypes(jobTypes: Set<String>) {
+        dataStore.edit { it[KEY_SELECTED_JOB_TYPES] = jobTypes }
+    }
+
+    suspend fun setSelectedSeniorities(seniorities: Set<String>) {
+        dataStore.edit { it[KEY_SELECTED_SENIORITIES] = seniorities }
     }
 
     suspend fun setDailyEmailCap(cap: Int) {
@@ -162,10 +225,6 @@ class AppPreferences(private val context: Context) {
         dataStore.edit { it[KEY_APPLICANT_PROFILE_JSON] = encoded }
     }
 
-    /**
-     * Increments the daily sent email counter, automatically resetting to 1
-     * if the local calendar day has rolled over.
-     */
     suspend fun incrementEmailsSentToday(): Int {
         var newCount = 0
         val today = UserSettings.currentDayString()
@@ -191,10 +250,19 @@ class AppPreferences(private val context: Context) {
 
     companion object {
         private val KEY_APPEARANCE_MODE = stringPreferencesKey("appearance_mode")
+        private val KEY_COUNTRY = stringPreferencesKey("country")
         private val KEY_PREFERRED_LOCATIONS = stringPreferencesKey("preferred_locations")
         private val KEY_INCLUDE_REMOTE = booleanPreferencesKey("include_remote")
         private val KEY_EXPAND_NEARBY_CITIES = booleanPreferencesKey("expand_nearby_cities")
+        private val KEY_PRIMARY_AI_PROVIDER = stringPreferencesKey("primary_ai_provider")
+        private val KEY_NVIDIA_MODEL = stringPreferencesKey("nvidia_model")
         private val KEY_GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        private val KEY_AI_AUTO_FALLBACK = booleanPreferencesKey("ai_auto_fallback")
+        private val KEY_CUSTOM_DOMAINS = stringSetPreferencesKey("custom_domains")
+        private val KEY_ENABLED_SOURCES = stringSetPreferencesKey("enabled_sources")
+        private val KEY_CONNECTED_PORTALS = stringSetPreferencesKey("connected_portals")
+        private val KEY_SELECTED_JOB_TYPES = stringSetPreferencesKey("selected_job_types")
+        private val KEY_SELECTED_SENIORITIES = stringSetPreferencesKey("selected_seniorities")
         private val KEY_DAILY_EMAIL_CAP = intPreferencesKey("daily_email_cap")
         private val KEY_EMAILS_SENT_TODAY = intPreferencesKey("emails_sent_today")
         private val KEY_LAST_EMAIL_RESET_DAY = stringPreferencesKey("last_email_reset_day")

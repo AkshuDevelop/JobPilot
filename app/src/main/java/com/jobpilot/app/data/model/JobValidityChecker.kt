@@ -10,6 +10,11 @@ data class JobValidityResult(
     val matchRationale: String
 )
 
+data class GateResult(
+    val passed: Boolean,
+    val reason: String = ""
+)
+
 object JobValidityChecker {
     private val SCAM_PATTERNS: List<Pair<Regex, String>> = listOf(
         Regex("\\b(registration fee|pay to apply|processing fee|security deposit|application fee|paid training fee|refundable deposit)\\b", RegexOption.IGNORE_CASE) to
@@ -42,7 +47,7 @@ object JobValidityChecker {
     )
 
     private val HIGH_EXP_JD_REGEX = Regex(
-        "\\b([3-9]|1[0-9])\\+?\\s*(years?|yrs?)\\s+(of\\s+)?(experience|exp)\\b",
+        "\\b([3-9]|1[0-9])\\+?\\s*(years?|yrs?)\\s+(of\\s+)?(?:[A-Za-z+#./-]+\\s+){0,2}(experience|exp)\\b",
         RegexOption.IGNORE_CASE
     )
 
@@ -97,6 +102,84 @@ object JobValidityChecker {
         "full", "time", "part", "remote", "hybrid", "india", "good", "strong", "ability",
         "skills", "required", "preferred", "responsibilities", "qualifications"
     )
+
+    private val INDIA_ELIGIBLE_REGEX = Regex(
+        "\\b(india|worldwide|anywhere|global|apac|asia|remote\\s*[-–(,]?\\s*global)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val FOREIGN_LOCK_REGEX = Regex(
+        "\\b(us only|u\\.s\\. only|usa only|united states only|must be authorized to work in the us|must be authorized to work in the u\\.s|u\\.s\\. work authorization|us work authorization|us citizen|u\\.s\\. citizen|eu only|uk only|europe only|north america only|canada only|australia only|latam only|emea only|germany only|no sponsorship|san francisco|new york|seattle|austin|boston|chicago|los angeles|toronto|vancouver|london|berlin|munich|paris|amsterdam|dublin)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val US_STATE_LOC_REGEX = Regex(
+        "(?:,\\s*|\\b)(CA|NY|TX|WA|MA)(?:\\b|\\s*$)"
+    )
+
+    /**
+     * Pure deterministic gate rejecting foreign-restricted jobs and seniority/experience
+     * mismatches before any AI scoring runs.
+     */
+    fun passesDeterministicGate(
+        title: String,
+        location: String,
+        description: String,
+        userCountry: String = "India",
+        preferredLocations: List<String> = emptyList(),
+        includeRemote: Boolean = true,
+        selectedSeniorities: Set<String> = emptySet(),
+        selectedJobTypes: Set<String> = emptySet()
+    ): GateResult {
+        val titleLower = title.lowercase(Locale.US)
+        val locLower = location.lowercase(Locale.US)
+        val descLower = description.lowercase(Locale.US)
+        val combined = "$titleLower\n$locLower\n$descLower"
+
+        // 1. Geo eligibility gate (when userCountry is India)
+        if (userCountry.equals("India", ignoreCase = true)) {
+            val explicitlyEligible = INDIA_ELIGIBLE_REGEX.containsMatchIn(locLower) ||
+                INDIA_ELIGIBLE_REGEX.containsMatchIn(titleLower) ||
+                preferredLocations.any { it.isNotBlank() && it.lowercase(Locale.US) in locLower }
+
+            if (!explicitlyEligible) {
+                if (FOREIGN_LOCK_REGEX.containsMatchIn(combined) && !INDIA_ELIGIBLE_REGEX.containsMatchIn(descLower)) {
+                    return GateResult(false, "Foreign-restricted region")
+                }
+                if (US_STATE_LOC_REGEX.containsMatchIn(location)) {
+                    return GateResult(false, "US state-only location")
+                }
+            }
+        }
+
+        // 2. Seniority / years-of-experience gate
+        val earlyOnly = selectedSeniorities.isNotEmpty() &&
+            selectedSeniorities.any {
+                it.contains("Intern", ignoreCase = true) || it.contains("Fresher", ignoreCase = true)
+            } &&
+            selectedSeniorities.none {
+                it.contains("Mid-Level", ignoreCase = true) || it.contains("Senior", ignoreCase = true)
+            }
+
+        if (earlyOnly) {
+            if (SENIOR_LEVEL_REGEX.containsMatchIn(titleLower)) {
+                return GateResult(false, "Seniority mismatch: title")
+            }
+            if (HIGH_EXP_JD_REGEX.containsMatchIn(description)) {
+                return GateResult(false, "Requires 3+ years experience")
+            }
+        }
+
+        // 3. Explicit Internship-only type gate when Internship is selected alone
+        if (selectedJobTypes.size == 1 && selectedJobTypes.first().equals("Internship", ignoreCase = true)) {
+            val isInternTitle = "intern" in titleLower || "trainee" in titleLower || "apprentice" in titleLower
+            if (!isInternTitle && "internship" !in descLower) {
+                return GateResult(false, "Not an internship role")
+            }
+        }
+
+        return GateResult(true)
+    }
 
     /**
      * Extracts real technical skills/languages/frameworks from the user's Master Resume

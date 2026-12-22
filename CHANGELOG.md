@@ -2,6 +2,19 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.9.0] - 2026-12-22
+
+### Added
+- **NVIDIA NIM AI Provider & Smart Router (`AiProvider`, `AiRouter`, `NvidiaNimClient`)**: Added first-class NVIDIA NIM support (`integrate.api.nvidia.com/v1`, default `nvidia/llama-3.3-nemotron-super-49b-v1.5`) with live `/v1/models` picker pinning Nemotron models, search filter, encrypted `nvidiaApiKey` vault entry, Primary Provider toggle (`NVIDIA NIM` | `Google Gemini`), and automatic cross-provider fallback on error/rate limit.
+- **Zero-Hallucination Resume Entity Lock (`ResumeEntityLock`)**: Force-locks identity, contact line, education, project titles/links/tech stacks, and experience companies/roles/dates from your Master Resume; auto-corrects proper-noun typos within edit distance 1–2 (e.g. `PeerLing` -> `PeerLink`); and strips unevidenced skills not backed by rendered bullets.
+- **Connected Portals In-App Login (`PortalLoginSheet`)**: Persistent WebView cookie sessions for LinkedIn, Internshala, Naukri, Wellfound, Instahyre, and Unstop with automatic auth-cookie detection, manual confirmation, and Sign Out/Clear controls.
+- **Strict Individual Listing URL Filter & Full JD Fetcher (`JobUrlFilter` + `JdPageFetcher`)**: Rejects search/aggregator/directory URLs and `"167 jobs in ..."` titles before DB insert; fetches full job descriptions with Jsoup (including portal cookies) and extracts verbatim emails and required years of experience.
+- **Deterministic Geo + Seniority Gate (`JobValidityChecker.passesDeterministicGate`)**: Hard-rejects US/EU/UK/Canada/Australia/LATAM/EMEA-only remote roles for India users and `Senior`/`Sr.`/`Staff`/`Principal`/`Lead`/`Architect`/`Manager` or `3+` yrs JDs when targeting `Student / Intern` or `Fresher (0–1 yr)`.
+- **Background Pre-Generation (`PreGenerationWorker`)**: Queues background tailoring/draft generation when qualifying jobs are discovered so Smart Apply opens instantly.
+- **Redesigned Multi-Facet Filters**: Removed `Minimum match score` slider; added Country selector, Preferred Cities chips, separate multi-select **Job Type** and **Seniority** sections, searchable 19-domain catalog with **`+ Add custom domain`**, and honest **Sources** badges (`Connected` / `Sign in` / `Active`).
+- **Universal Smart Apply WebView**: Persistent cookies, automatic tailored PDF attachment via `onShowFileChooser`, structured field schema scanning (`scanStructuredFields`), React/Vue/Angular native setter autofill, and non-submit **`Next Step`** navigation button.
+- **3-Tier Reliable Referral Finder**: Searches live hiring/referral posts, extracts recruiter emails from full JDs, and provides 1-tap **Find Referrers on LinkedIn** with auto-copied human DM drafts (never hallucinates emails).
+
 ## [0.8.0] - 2026-12-22
 
 ### Changed

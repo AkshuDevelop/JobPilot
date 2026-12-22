@@ -1,0 +1,523 @@
+package com.jobpilot.app.automation
+
+import android.content.Context
+import com.jobpilot.app.data.db.JobEntity
+import com.jobpilot.app.data.model.AiProviderType
+import com.jobpilot.app.data.model.GeminiEvaluationResult
+import com.jobpilot.app.data.model.ResumeProfileData
+import com.jobpilot.app.data.security.SecureKeyVault
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.Locale
+
+/**
+ * NVIDIA NIM OpenAI-compatible client (`https://integrate.api.nvidia.com/v1`).
+ * Default model: `nvidia/llama-3.3-nemotron-super-49b-v1.5`.
+ */
+class NvidiaNimClient(
+    private val context: Context,
+    private val httpClient: OkHttpClient,
+    private val json: Json,
+    private val keyVault: SecureKeyVault
+) : AiProvider {
+
+    override val type: AiProviderType = AiProviderType.NVIDIA_NIM
+
+    @Volatile
+    override var activeModel: String = DEFAULT_MODEL
+        private set
+
+    override fun setModel(model: String) {
+        val cleaned = model.trim()
+        if (cleaned.isNotBlank()) {
+            activeModel = cleaned
+        }
+    }
+
+    @Volatile
+    private var cachedSkillInstruction: String? = null
+
+    private fun getSkillInstruction(): String {
+        cachedSkillInstruction?.let { return it }
+        return synchronized(this) {
+            cachedSkillInstruction ?: runCatching {
+                context.assets.open(SKILL_ASSET_PATH).bufferedReader().use { it.readText() }
+            }.getOrDefault(FALLBACK_SYSTEM_INSTRUCTION).also {
+                cachedSkillInstruction = it
+            }
+        }
+    }
+
+    private fun requireApiKey(): Result<String> {
+        val key = keyVault.nvidiaApiKey.trim()
+        return if (key.isBlank()) {
+            Result.failure(
+                IllegalStateException(
+                    "NVIDIA API key is not configured. Open Profile -> BYO Engine -> NVIDIA API Key to add your key."
+                )
+            )
+        } else {
+            Result.success(key)
+        }
+    }
+
+    override suspend fun fetchAvailableModels(): Result<List<AiModelInfo>> = withContext(Dispatchers.IO) {
+        val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
+        val request = Request.Builder()
+            .url("$BASE_URL/models")
+            .addHeader("Authorization", "Bearer $apiKey")
+            .get()
+            .build()
+
+        try {
+            httpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val msg = extractApiError(rawBody)
+                    return@withContext Result.failure(
+                        IOException("NVIDIA NIM /models failed (HTTP ${response.code}): $msg")
+                    )
+                }
+                Result.success(parseModelsResponse(rawBody))
+            }
+        } catch (e: IOException) {
+            Result.failure(IOException("Network error fetching NVIDIA models: ${e.message ?: "check connection"}", e))
+        } catch (e: Exception) {
+            Result.failure(IOException("Unexpected NVIDIA models error: ${e.message}", e))
+        }
+    }
+
+    override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        generateJsonCompletion(
+            systemPrompt = "Respond strictly with JSON.",
+            userPrompt = "Return {\"status\":\"ok\"}.",
+            temperature = 0.0
+        ).map {
+            val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            "Connected to $activeModel (${elapsedMs}ms)"
+        }
+    }
+
+    override suspend fun evaluateAndTailorJob(
+        job: JobEntity,
+        masterResume: ResumeProfileData,
+        benchmarkContext: String,
+        masterResumeRawText: String
+    ): Result<GeminiEvaluationResult> = withContext(Dispatchers.IO) {
+        val realName = EmailDraftBuilder.resolveRealName(masterResume, "", keyVault.gmailAccountEmail)
+        val realEmail = masterResume.email.trim().ifBlank { keyVault.gmailAccountEmail.trim() }
+        val masterJson = json.encodeToString(masterResume)
+
+        val prompt = buildString {
+            appendLine("Evaluate this job against the candidate's Master Resume and return ONE strict JSON object.")
+            appendLine("CRITICAL IDENTITY RULE: You MUST write strictly as \"$realName\"${if (realEmail.isNotBlank()) " (\"$realEmail\")" else ""}. NEVER invent, substitute, or hallucinate any other person's name or email.")
+            appendLine("CRITICAL EMAIL PROVENANCE RULE: Only set emailTo if a real email address appears verbatim in the job description or known contact email. Otherwise leave emailTo = \"\".")
+            appendLine("Follow every guardrail in system_instruction: strict honesty trace, every listed skill must appear in at least one project or experience bullet, 3-part Anti-Slop Audit (no cliches, no em dashes), and preserve ALL relevant technical projects (up to 4) and exact titles/links/companies.")
+            appendLine()
+            appendLine("=== TARGET JOB ===")
+            appendLine("Title: ${job.title}")
+            appendLine("Company: ${job.company}")
+            appendLine("Location: ${job.location}")
+            appendLine("Source: ${job.source}")
+            appendLine("URL: ${job.url}")
+            if (job.contactEmail.isNotBlank()) appendLine("Known Contact Email: ${job.contactEmail}")
+            if (job.contactName.isNotBlank()) appendLine("Known Contact Name: ${job.contactName}")
+            appendLine("Description:")
+            appendLine(job.description.take(MAX_JD_CHARS))
+            appendLine()
+            appendLine("=== BENCHMARK KEYWORD CONTEXT ===")
+            appendLine(benchmarkContext.ifBlank { "Extract directly from target JD." }.take(MAX_BENCHMARK_CHARS))
+            appendLine()
+            appendLine("=== CANDIDATE MASTER RESUME (JSON) ===")
+            appendLine(masterJson.take(MAX_RESUME_CHARS))
+            if (masterResumeRawText.isNotBlank()) {
+                appendLine()
+                appendLine("=== MASTER RESUME RAW TEXT (SOURCE OF TRUTH) ===")
+                appendLine(masterResumeRawText.take(6000))
+            }
+            appendLine()
+            appendLine("=== REQUIRED JSON OUTPUT SCHEMA ===")
+            appendLine(EVALUATION_JSON_SCHEMA)
+            appendLine()
+            appendLine("Return raw JSON only. No markdown fences or prose outside the JSON object.")
+        }
+
+        val responseText = generateJsonCompletion(
+            systemPrompt = getSkillInstruction(),
+            userPrompt = prompt,
+            temperature = 0.2
+        ).getOrElse { return@withContext Result.failure(it) }
+
+        val decoded = decodeJsonPayload<GeminiEvaluationResult>(responseText)
+            .getOrElse { return@withContext Result.failure(it) }
+
+        // Enforce strict email provenance: clear emailTo if not verbatim in JD/job contact
+        val emailCandidate = decoded.emailTo.trim()
+        val emailVerified = emailCandidate.isNotBlank() && (
+            emailCandidate.equals(job.contactEmail.trim(), ignoreCase = true) ||
+                job.description.contains(emailCandidate, ignoreCase = true)
+            )
+        Result.success(
+            decoded.copy(
+                emailTo = if (emailVerified) emailCandidate else job.contactEmail.trim()
+            )
+        )
+    }
+
+    override suspend fun parseMasterResumeText(rawText: String): Result<ResumeProfileData> =
+        withContext(Dispatchers.IO) {
+            val prompt = buildString {
+                appendLine("Parse the following Master Resume text into a strict JSON object preserving EVERY factual detail verbatim (ZERO hallucination).")
+                appendLine()
+                appendLine("=== RAW RESUME TEXT ===")
+                appendLine(rawText.take(MAX_RESUME_CHARS))
+                appendLine()
+                appendLine("=== REQUIRED JSON SCHEMA ===")
+                appendLine(MASTER_RESUME_JSON_SCHEMA)
+                appendLine()
+                appendLine("Return raw JSON only.")
+            }
+            val responseText = generateJsonCompletion(
+                systemPrompt = "You are a precise resume parser. Extract structured facts verbatim with zero hallucination.",
+                userPrompt = prompt,
+                temperature = 0.1
+            ).getOrElse { return@withContext Result.failure(it) }
+
+            decodeJsonPayload<ResumeProfileData>(responseText)
+        }
+
+    override suspend fun chatWithAssistant(userMessage: String, contextSummary: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            val prompt = buildString {
+                if (contextSummary.isNotBlank()) {
+                    appendLine("Current JobPilot workspace context:")
+                    appendLine(contextSummary.take(2500))
+                    appendLine()
+                }
+                appendLine("User message:")
+                appendLine(userMessage.trim())
+            }
+            executeChatCompletion(
+                systemPrompt = "You are JobPilot, a sharp, data-aware job-hunt copilot inside an Android app. Reference the user's EXACT jobs, companies, match scores, validity badges, saved count, and Master Resume skills/gaps from the provided workspace context. Never invent jobs, stats, or credentials.",
+                userPrompt = prompt,
+                jsonMode = false,
+                temperature = 0.3
+            )
+        }
+
+    override suspend fun buildAutofillValues(
+        fieldsSummary: String,
+        masterResume: ResumeProfileData,
+        job: JobEntity?
+    ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
+        val masterJson = json.encodeToString(masterResume)
+        val prompt = buildString {
+            appendLine("Return a flat JSON object mapping each form field identifier/label EXACTLY as provided to a concise, truthful value derived strictly from the candidate's Master Resume.")
+            appendLine("Omit fields asking for unknown sensitive identifiers (SSN, password, CAPTCHA, demographic data).")
+            appendLine()
+            appendLine("=== FORM FIELDS ===")
+            appendLine(fieldsSummary.take(4500))
+            if (job != null) {
+                appendLine()
+                appendLine("=== TARGET JOB ===")
+                appendLine("Title: ${job.title} | Company: ${job.company} | Location: ${job.location}")
+            }
+            appendLine()
+            appendLine("=== CANDIDATE MASTER RESUME ===")
+            appendLine(masterJson.take(MAX_RESUME_CHARS))
+            appendLine()
+            appendLine("Return raw JSON object { \"fieldKey\": \"value\" } only.")
+        }
+
+        val responseText = generateJsonCompletion(
+            systemPrompt = "You are a truthful job application form-fill assistant. Never fabricate facts or credentials.",
+            userPrompt = prompt,
+            temperature = 0.1
+        ).getOrElse { return@withContext Result.failure(it) }
+
+        runCatching {
+            val cleaned = stripCodeFences(responseText)
+            val obj = json.parseToJsonElement(cleaned).jsonObject
+            obj.entries.mapNotNull { (k, v) ->
+                val str = v.jsonPrimitive.contentOrNull?.trim()
+                if (!str.isNullOrBlank()) k to str else null
+            }.toMap()
+        }.recoverCatching { err ->
+            throw IOException("Could not parse autofill response from NVIDIA NIM: ${err.message}", err)
+        }
+    }
+
+    override suspend fun generateJsonCompletion(
+        systemPrompt: String,
+        userPrompt: String,
+        temperature: Double
+    ): Result<String> = withContext(Dispatchers.IO) {
+        executeChatCompletion(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            jsonMode = true,
+            temperature = temperature
+        )
+    }
+
+    private suspend fun executeChatCompletion(
+        systemPrompt: String,
+        userPrompt: String,
+        jsonMode: Boolean,
+        temperature: Double
+    ): Result<String> {
+        val apiKey = requireApiKey().getOrElse { return Result.failure(it) }
+        val model = activeModel.ifBlank { DEFAULT_MODEL }
+
+        var useJsonObjectFormat = jsonMode
+        var lastError: Throwable? = null
+
+        for (attempt in 0..2) {
+            val bodyJson = buildJsonObject {
+                put("model", model)
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    add(buildJsonObject {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                })
+                put("temperature", temperature)
+                put("max_tokens", 4096)
+                if (useJsonObjectFormat) {
+                    put("response_format", buildJsonObject {
+                        put("type", "json_object")
+                    })
+                }
+            }.toString()
+
+            val request = Request.Builder()
+                .url("$BASE_URL/chat/completions")
+                .addHeader("Authorization", "Bearer $apiKey")
+                .addHeader("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val apiMessage = extractApiError(rawBody)
+                        // Graceful retry without response_format if a specific NIM model rejects it with 400
+                        if (response.code == 400 && useJsonObjectFormat &&
+                            (apiMessage.contains("response_format", ignoreCase = true) ||
+                                apiMessage.contains("json_object", ignoreCase = true))
+                        ) {
+                            useJsonObjectFormat = false
+                            continue
+                        }
+                        if (response.code in RETRYABLE_HTTP_CODES && attempt < 2) {
+                            lastError = IOException("NVIDIA NIM HTTP ${response.code}: $apiMessage")
+                            delay(if (attempt == 0) 900L else 1800L)
+                            continue
+                        }
+                        val friendly = when (response.code) {
+                            401, 403 -> "NVIDIA API key rejected (${response.code}). Check your key in Profile -> BYO Engine."
+                            404 -> "NVIDIA model '$model' not found (404): $apiMessage"
+                            429 -> "NVIDIA NIM rate limit exceeded (429) on $model."
+                            else -> "NVIDIA NIM HTTP ${response.code}: $apiMessage"
+                        }
+                        return Result.failure(IOException(friendly))
+                    }
+
+                    val root = json.parseToJsonElement(rawBody).jsonObject
+                    val choices = root["choices"]?.jsonArray
+                    if (choices.isNullOrEmpty()) {
+                        return Result.failure(IOException("NVIDIA NIM returned an empty choices array."))
+                    }
+                    val content = choices.first().jsonObject["message"]?.jsonObject?.get("content")
+                        ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (content.isBlank()) {
+                        return Result.failure(IOException("NVIDIA NIM response did not contain text content."))
+                    }
+                    return Result.success(content)
+                }
+            } catch (e: SocketTimeoutException) {
+                lastError = IOException("NVIDIA NIM timed out on $model.", e)
+                if (attempt < 2) {
+                    delay(if (attempt == 0) 900L else 1800L)
+                    continue
+                }
+            } catch (e: IOException) {
+                return Result.failure(IOException("Network error calling NVIDIA NIM: ${e.message ?: "check connection"}", e))
+            } catch (e: Exception) {
+                return Result.failure(IOException("Unexpected NVIDIA NIM error: ${e.message}", e))
+            }
+        }
+        return Result.failure(lastError ?: IOException("NVIDIA NIM request failed."))
+    }
+
+    private fun extractApiError(rawBody: String): String = runCatching {
+        val obj = json.parseToJsonElement(rawBody).jsonObject
+        obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+            ?: obj["detail"]?.jsonPrimitive?.contentOrNull
+            ?: rawBody.take(240)
+    }.getOrElse { rawBody.take(240).ifBlank { "Unknown error" } }
+
+    private inline fun <reified T> decodeJsonPayload(rawText: String): Result<T> {
+        val cleaned = stripCodeFences(rawText)
+        return runCatching {
+            json.decodeFromString<T>(cleaned)
+        }.recoverCatching { err ->
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                json.decodeFromString<T>(cleaned.substring(start, end + 1))
+            } else {
+                throw IOException("Failed to parse NVIDIA NIM JSON output: ${err.message}", err)
+            }
+        }
+    }
+
+    private fun stripCodeFences(text: String): String {
+        var result = text.trim()
+        if (result.startsWith("```json", ignoreCase = true)) {
+            result = result.removePrefix("```json").removePrefix("```JSON")
+        } else if (result.startsWith("```")) {
+            result = result.removePrefix("```")
+        }
+        if (result.endsWith("```")) {
+            result = result.removeSuffix("```")
+        }
+        return result.trim()
+    }
+
+    companion object {
+        const val BASE_URL = "https://integrate.api.nvidia.com/v1"
+        const val DEFAULT_MODEL = "nvidia/llama-3.3-nemotron-super-49b-v1.5"
+        private const val SKILL_ASSET_PATH = "resume-tailor-skill.md"
+        private const val MAX_JD_CHARS = 12_000
+        private const val MAX_BENCHMARK_CHARS = 5_000
+        private const val MAX_RESUME_CHARS = 16_000
+        private val RETRYABLE_HTTP_CODES = setOf(429, 500, 502, 503, 504)
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private val NON_CHAT_MODEL_KEYWORDS = listOf(
+            "embed", "rerank", "bge-", "e5-", "guard", "safety", "whisper", "tts",
+            "asr", "audio", "speech", "image", "sdxl", "flux", "diffusion", "riva",
+            "parse", "ocr", "reward", "clip", "siglip"
+        )
+
+        private const val FALLBACK_SYSTEM_INSTRUCTION =
+            "You are Resume Tailor. Produce ATS-safe, strictly honest, anti-slop 1-page tailored resume JSON. Never invent metrics, skills, or experience."
+
+        private const val EVALUATION_JSON_SCHEMA = """
+{
+  "matchScore": 0,
+  "matchRationale": "concise honest explanation",
+  "roleMode": "INTERN_FRESHER",
+  "isRemote": false,
+  "isNcr": false,
+  "redFlags": ["..."],
+  "keywordAnalysis": {
+    "mustHaveMatched": ["..."],
+    "preferredMatched": ["..."],
+    "verbPhrasesMatched": ["..."],
+    "genuineGaps": ["..."],
+    "benchmarkSources": ["..."]
+  },
+  "tailoredResume": {
+    "fullName": "",
+    "contactLine": "Location | Email | Phone | LinkedIn | GitHub",
+    "email": "",
+    "phone": "",
+    "location": "",
+    "linkedIn": "",
+    "github": "",
+    "portfolio": "",
+    "roleMode": "INTERN_FRESHER",
+    "summary": "",
+    "education": [{ "institution": "", "degree": "", "location": "", "dateRange": "", "gpa": "", "highlights": ["..."] }],
+    "experiences": [{ "role": "", "company": "", "location": "", "dateRange": "", "bullets": ["..."] }],
+    "projects": [{ "title": "", "techStack": "", "link": "", "bullets": ["..."] }],
+    "skillLines": [{ "category": "Languages", "skills": "Kotlin, Python, SQL" }],
+    "certifications": [{ "name": "", "issuer": "", "date": "", "credentialUrl": "" }],
+    "antiSlopNotes": ["..."]
+  },
+  "changeLog": ["..."],
+  "emailSubject": "",
+  "emailBody": "",
+  "emailTo": "",
+  "contactName": "",
+  "referralDraftSubject": "",
+  "referralDraftBody": ""
+}"""
+
+        private const val MASTER_RESUME_JSON_SCHEMA = """
+{
+  "fullName": "",
+  "email": "",
+  "phone": "",
+  "location": "",
+  "linkedIn": "",
+  "github": "",
+  "portfolio": "",
+  "summary": "",
+  "education": [{ "institution": "", "degree": "", "location": "", "dateRange": "", "gpa": "", "highlights": ["..."] }],
+  "experiences": [{ "role": "", "company": "", "location": "", "dateRange": "", "bullets": ["..."] }],
+  "projects": [{ "title": "", "techStack": "", "link": "", "dateRange": "", "bullets": ["..."] }],
+  "skills": [{ "category": "Languages", "skills": "Kotlin, Python, SQL" }],
+  "certifications": [{ "name": "", "issuer": "", "date": "", "credentialUrl": "" }]
+}"""
+
+        /**
+         * Pure JVM-testable parser for OpenAI-style `GET /v1/models` responses from NVIDIA NIM.
+         * Filters out non-chat models (embedding/rerank/guard/audio/image) and pins `nemotron` models at the top.
+         */
+        fun parseModelsResponse(rawJson: String): List<AiModelInfo> {
+            val parser = Json { ignoreUnknownKeys = true; isLenient = true }
+            val root = runCatching { parser.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                ?: return emptyList()
+            val data = root["data"]?.jsonArray ?: return emptyList()
+
+            return data.mapNotNull { el ->
+                val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (id.isBlank()) return@mapNotNull null
+                val lower = id.lowercase(Locale.US)
+                if (NON_CHAT_MODEL_KEYWORDS.any { lower.contains(it) }) return@mapNotNull null
+
+                val owner = obj["owned_by"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val shortName = id.substringAfter('/')
+                val isNemotron = lower.contains("nemotron")
+                AiModelInfo(
+                    id = id,
+                    displayName = shortName,
+                    description = if (owner.isNotBlank()) owner else "NVIDIA NIM",
+                    provider = AiProviderType.NVIDIA_NIM.label,
+                    isRecommended = isNemotron
+                )
+            }.distinctBy { it.id }
+                .sortedWith(
+                    compareByDescending<AiModelInfo> { it.isRecommended }
+                        .thenByDescending { it.id == DEFAULT_MODEL }
+                        .thenBy { it.id.lowercase(Locale.US) }
+                )
+        }
+    }
+}
