@@ -70,25 +70,27 @@ fun OnboardingScreen(
     var step by remember { mutableIntStateOf(0) } // 0 = Identity, 1 = Education, 2 = Work & Q&A
     var profile by remember { mutableStateOf(initialProfile) }
 
-    // Allow newly imported resume PDF fields to pre-fill empty inputs cleanly
+    // Allow newly extracted resume PDF fields to pre-fill empty inputs cleanly
     LaunchedEffect(initialProfile) {
-        if (profile.fullName.isBlank() && initialProfile.fullName.isNotBlank()) {
-            profile = profile.copy(
-                fullName = initialProfile.fullName,
-                email = profile.email.ifBlank { initialProfile.email },
-                phone = profile.phone.ifBlank { initialProfile.phone },
-                currentLocation = profile.currentLocation.ifBlank { initialProfile.currentLocation },
-                linkedInUrl = profile.linkedInUrl.ifBlank { initialProfile.linkedInUrl },
-                githubUrl = profile.githubUrl.ifBlank { initialProfile.githubUrl },
-                portfolioUrl = profile.portfolioUrl.ifBlank { initialProfile.portfolioUrl },
-                college = profile.college.ifBlank { initialProfile.college },
-                degree = profile.degree.ifBlank { initialProfile.degree },
-                branch = profile.branch.ifBlank { initialProfile.branch },
-                graduationYear = profile.graduationYear.ifBlank { initialProfile.graduationYear },
-                cgpa = profile.cgpa.ifBlank { initialProfile.cgpa },
-                skillsSummary = profile.skillsSummary.ifBlank { initialProfile.skillsSummary }
-            )
-        }
+        profile = profile.copy(
+            fullName = profile.fullName.ifBlank { initialProfile.fullName },
+            email = profile.email.ifBlank { initialProfile.email },
+            phone = profile.phone.ifBlank { initialProfile.phone },
+            currentLocation = profile.currentLocation.ifBlank { initialProfile.currentLocation },
+            linkedInUrl = profile.linkedInUrl.ifBlank { initialProfile.linkedInUrl },
+            githubUrl = profile.githubUrl.ifBlank { initialProfile.githubUrl },
+            portfolioUrl = profile.portfolioUrl.ifBlank { initialProfile.portfolioUrl },
+            college = profile.college.ifBlank { initialProfile.college },
+            degree = profile.degree.ifBlank { initialProfile.degree },
+            branch = profile.branch.ifBlank { initialProfile.branch },
+            graduationYear = profile.graduationYear.ifBlank { initialProfile.graduationYear },
+            cgpa = profile.cgpa.ifBlank { initialProfile.cgpa },
+            twelfthSchool = profile.twelfthSchool.ifBlank { initialProfile.twelfthSchool },
+            twelfthPercentage = profile.twelfthPercentage.ifBlank { initialProfile.twelfthPercentage },
+            tenthSchool = profile.tenthSchool.ifBlank { initialProfile.tenthSchool },
+            tenthPercentage = profile.tenthPercentage.ifBlank { initialProfile.tenthPercentage },
+            skillsSummary = profile.skillsSummary.ifBlank { initialProfile.skillsSummary }
+        )
     }
 
     val stepTitles = listOf("Identity & Links", "Education & Marks", "Work & Q&A")

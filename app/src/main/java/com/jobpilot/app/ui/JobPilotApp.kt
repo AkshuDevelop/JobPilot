@@ -136,6 +136,7 @@ fun JobPilotApp(container: AppContainer) {
     var showFilterSheet by remember { mutableStateOf(false) }
     var showAssistantSheet by remember { mutableStateOf(false) }
     var showOnboardingEditor by remember { mutableStateOf(false) }
+    var onboardingExtractedProfile by remember { mutableStateOf<ApplicantProfile?>(null) }
     var filterState by remember { mutableStateOf(JobFilterState()) }
     var previewItem by remember { mutableStateOf<JobWithApplication?>(null) }
     var smartApplyItem by remember { mutableStateOf<JobWithApplication?>(null) }
@@ -193,6 +194,42 @@ fun JobPilotApp(container: AppContainer) {
                         container.repository.saveResumeProfile(profile)
                         val rescored = container.repository.rescoreAllJobsLocally()
                         showToast("Master resume cached · rescored $rescored role(s)")
+                    }
+                    .onFailure { err ->
+                        showToast(err.message ?: "Failed to read resume PDF")
+                    }
+                isUploadingResume = false
+            }
+        }
+    }
+
+    val onboardingPdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isUploadingResume = true
+            scope.launch {
+                val fileName = resolveDisplayName(context, uri)
+                container.resumeParser.extractApplicantProfileFromUri(uri, fileName)
+                    .onSuccess { (extracted, resumeEntity) ->
+                        container.repository.saveResumeProfile(resumeEntity)
+                        onboardingExtractedProfile = extracted
+                        val count = listOf(
+                            extracted.fullName,
+                            extracted.email,
+                            extracted.phone,
+                            extracted.linkedInUrl,
+                            extracted.githubUrl,
+                            extracted.portfolioUrl,
+                            extracted.college,
+                            extracted.degree,
+                            extracted.branch,
+                            extracted.graduationYear,
+                            extracted.cgpa,
+                            extracted.twelfthPercentage,
+                            extracted.tenthPercentage
+                        ).count { it.isNotBlank() }
+                        showToast("Extracted $count field(s) instantly from $fileName")
                     }
                     .onFailure { err ->
                         showToast(err.message ?: "Failed to read resume PDF")
@@ -284,21 +321,27 @@ fun JobPilotApp(container: AppContainer) {
 
         val showOnboarding = !settings.onboardingCompleted || showOnboardingEditor
         if (showOnboarding) {
-            val prefill = remember(settings.applicantProfile, resumeProfileData, resumeProfile) {
+            val prefill = remember(onboardingExtractedProfile, settings.applicantProfile, resumeProfileData, resumeProfile) {
+                val ext = onboardingExtractedProfile
                 val base = settings.applicantProfile
                 val edu = resumeProfileData?.education?.firstOrNull()
                 base.copy(
-                    fullName = base.fullName.ifBlank { resumeProfileData?.fullName.orEmpty().ifBlank { resumeProfile?.fullName.orEmpty() } },
-                    email = base.email.ifBlank { resumeProfileData?.email.orEmpty().ifBlank { resumeProfile?.email.orEmpty() } },
-                    phone = base.phone.ifBlank { resumeProfileData?.phone.orEmpty().ifBlank { resumeProfile?.phone.orEmpty() } },
-                    currentLocation = base.currentLocation.ifBlank { resumeProfileData?.location.orEmpty().ifBlank { resumeProfile?.location.orEmpty() } },
-                    linkedInUrl = base.linkedInUrl.ifBlank { resumeProfileData?.linkedIn.orEmpty().ifBlank { resumeProfile?.linkedInUrl.orEmpty() } },
-                    githubUrl = base.githubUrl.ifBlank { resumeProfileData?.github.orEmpty().ifBlank { resumeProfile?.githubUrl.orEmpty() } },
-                    portfolioUrl = base.portfolioUrl.ifBlank { resumeProfileData?.portfolio.orEmpty().ifBlank { resumeProfile?.portfolioUrl.orEmpty() } },
-                    college = base.college.ifBlank { edu?.institution.orEmpty() },
-                    degree = base.degree.ifBlank { edu?.degree.orEmpty() },
-                    graduationYear = base.graduationYear.ifBlank { edu?.dateRange.orEmpty() },
-                    cgpa = base.cgpa.ifBlank { edu?.gpa.orEmpty() }
+                    fullName = ext?.fullName?.ifBlank { null } ?: base.fullName.ifBlank { resumeProfileData?.fullName.orEmpty().ifBlank { resumeProfile?.fullName.orEmpty() } },
+                    email = ext?.email?.ifBlank { null } ?: base.email.ifBlank { resumeProfileData?.email.orEmpty().ifBlank { resumeProfile?.email.orEmpty() } },
+                    phone = ext?.phone?.ifBlank { null } ?: base.phone.ifBlank { resumeProfileData?.phone.orEmpty().ifBlank { resumeProfile?.phone.orEmpty() } },
+                    currentLocation = ext?.currentLocation?.ifBlank { null } ?: base.currentLocation.ifBlank { resumeProfileData?.location.orEmpty().ifBlank { resumeProfile?.location.orEmpty() } },
+                    linkedInUrl = ext?.linkedInUrl?.ifBlank { null } ?: base.linkedInUrl.ifBlank { resumeProfileData?.linkedIn.orEmpty().ifBlank { resumeProfile?.linkedInUrl.orEmpty() } },
+                    githubUrl = ext?.githubUrl?.ifBlank { null } ?: base.githubUrl.ifBlank { resumeProfileData?.github.orEmpty().ifBlank { resumeProfile?.githubUrl.orEmpty() } },
+                    portfolioUrl = ext?.portfolioUrl?.ifBlank { null } ?: base.portfolioUrl.ifBlank { resumeProfileData?.portfolio.orEmpty().ifBlank { resumeProfile?.portfolioUrl.orEmpty() } },
+                    college = ext?.college?.ifBlank { null } ?: base.college.ifBlank { edu?.institution.orEmpty() },
+                    degree = ext?.degree?.ifBlank { null } ?: base.degree.ifBlank { edu?.degree.orEmpty() },
+                    branch = ext?.branch?.ifBlank { null } ?: base.branch,
+                    graduationYear = ext?.graduationYear?.ifBlank { null } ?: base.graduationYear.ifBlank { edu?.dateRange.orEmpty() },
+                    cgpa = ext?.cgpa?.ifBlank { null } ?: base.cgpa.ifBlank { edu?.gpa.orEmpty() },
+                    twelfthSchool = ext?.twelfthSchool?.ifBlank { null } ?: base.twelfthSchool,
+                    twelfthPercentage = ext?.twelfthPercentage?.ifBlank { null } ?: base.twelfthPercentage,
+                    tenthSchool = ext?.tenthSchool?.ifBlank { null } ?: base.tenthSchool,
+                    tenthPercentage = ext?.tenthPercentage?.ifBlank { null } ?: base.tenthPercentage
                 )
             }
             OnboardingScreen(
@@ -306,17 +349,21 @@ fun JobPilotApp(container: AppContainer) {
                 isEditMode = settings.onboardingCompleted,
                 isUploadingResume = isUploadingResume,
                 onUploadResumePdf = {
-                    pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                    onboardingPdfPickerLauncher.launch(arrayOf("application/pdf"))
                 },
                 onSave = { savedProfile ->
                     scope.launch {
                         container.repository.saveApplicantProfile(savedProfile, markOnboardingComplete = true)
+                        onboardingExtractedProfile = null
                         showOnboardingEditor = false
                         showToast("Profile saved for Smart Apply & PDFs")
                     }
                 },
                 onClose = if (settings.onboardingCompleted) {
-                    { showOnboardingEditor = false }
+                    {
+                        onboardingExtractedProfile = null
+                        showOnboardingEditor = false
+                    }
                 } else null
             )
             return@JobPilotTheme

@@ -2,6 +2,12 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.6.1] - 2026-12-22
+
+### Fixed
+- **PDF `/URI` Link Annotations & `ToUnicode` CMap Decoding (`ResumeParser`)**: Extracts `mailto:` emails, full `linkedin.com/in/...`, `github.com/<user>`, and portfolio links directly from PDF link annotations (raw & `/FlateDecode` streams), and decodes `beginbfchar`/`beginbfrange` `ToUnicode` CMaps to fix gibberish emails/text on Overleaf/LaTeX/Google Docs/Canva PDFs.
+- **Zero-AI Deterministic Resume Field Extraction**: Added `parseProfileFieldsLocally(rawText, uris)` and `extractApplicantProfileFromUri(uri)` with robust Indian/international phone, email, URL, name, and education/marks regexes. **Onboarding -> Upload Master Resume PDF** now fills every field instantly with zero AI wait, and verified `/URI` + `mailto:` values are never overwritten by Gemini.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added
