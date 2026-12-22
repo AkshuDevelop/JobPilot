@@ -2,6 +2,16 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.8.0] - 2026-12-22
+
+### Changed
+- **2026 Gemini Model List (Removed Gemini 2.0/2.5 Legacy):** Replaced `SUPPORTED_MODELS` and `FALLBACK_CHAIN` with verified live 2026 models: `gemini-3.5-flash-lite` (default, fastest), `gemini-3.1-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-3-pro-preview`, `gemini-3.1-pro-preview`, and `gemini-flash-latest`. Auto-migrates any saved `gemini-2.0-*` or `gemini-2.5-flash*` prefs.
+- **Faster Tailoring:** Tightened prompt budgets (`MAX_JD_CHARS = 5000`, `MAX_BENCHMARK_CHARS = 2500`, `MAX_RESUME_CHARS = 10000`) while keeping full raw resume content.
+
+### Fixed
+- **Zero Hallucinated Bounce Emails:** Hard email-provenance guard in `TailoringPipeline` + `GeminiClient` ensures `emailTo` is ONLY populated when the exact email appears verbatim in the job post (never inventing `careers@` or `hr@` addresses!).
+- **Referral Recipient Clarity & Name Guard:** Added a prominent **`RECIPIENT (TO)`** card at the top of `ReferralReviewSheet` showing exact name, company, and verified email (or warning when missing), and sanitized hallucinated `"Ankush"` references inside referral drafts.
+
 ## [0.7.2] - 2026-12-22
 
 ### Fixed

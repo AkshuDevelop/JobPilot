@@ -147,6 +147,17 @@ class TailoringPipeline(
         val gapKeywords = eval.keywordAnalysis.genuineGaps.distinct()
         val now = System.currentTimeMillis()
 
+        // HARD EMAIL-PROVENANCE GUARD: never trust an AI-invented email address!
+        val candidateAiEmail = eval.emailTo.trim()
+        val verifiedEmailTo = when {
+            job.contactEmail.isNotBlank() -> job.contactEmail.trim()
+            candidateAiEmail.isNotBlank() && (
+                job.description.contains(candidateAiEmail, ignoreCase = true) ||
+                    job.url.contains(candidateAiEmail, ignoreCase = true)
+                ) -> candidateAiEmail
+            else -> ""
+        }
+
         // 4. Persist updated JobEntity
         val updatedJob = job.copy(
             matchScore = eval.matchScore.coerceIn(0, 100),
@@ -156,7 +167,7 @@ class TailoringPipeline(
             isNcr = eval.isNcr || job.isNcr,
             hasRedFlags = eval.redFlags.isNotEmpty(),
             redFlagsJson = json.encodeToString(eval.redFlags),
-            contactEmail = eval.emailTo.ifBlank { job.contactEmail },
+            contactEmail = verifiedEmailTo,
             contactName = eval.contactName.ifBlank { job.contactName },
             updatedAt = now
         )
@@ -175,27 +186,32 @@ class TailoringPipeline(
             redFlagsJson = json.encodeToString(eval.redFlags),
             emailSubject = finalEmailSubject,
             emailBody = finalEmailBody,
-            emailTo = eval.emailTo.ifBlank { job.contactEmail },
+            emailTo = verifiedEmailTo,
             sentAt = null,
             updatedAt = now
         )
         val savedAppId = repository.upsertApplication(application)
         val savedApplication = application.copy(id = savedAppId)
 
-        // 6. Save pending Referral draft if recruiter/referrer email & draft exist (requires explicit approval!)
-        val targetReferralEmail = eval.emailTo.ifBlank { job.contactEmail }.trim()
+        // 6. Save pending Referral draft ONLY when a REAL verified email exists (never invented!)
+        val targetReferralEmail = verifiedEmailTo
         if (targetReferralEmail.isNotBlank() && eval.referralDraftBody.isNotBlank()) {
+            val sanitizedRefBody = if (realName != "Candidate") {
+                eval.referralDraftBody.replace(Regex("\\bAnkush\\b", RegexOption.IGNORE_CASE), realName)
+            } else {
+                eval.referralDraftBody
+            }
             runCatching {
                 repository.upsertReferral(
                     ReferralEntity(
                         jobId = job.id,
-                        personName = eval.contactName.ifBlank { "Hiring Contact" },
+                        personName = eval.contactName.ifBlank { job.contactName.ifBlank { "Hiring Contact" } },
                         company = job.company,
                         role = job.title,
                         contactEmail = targetReferralEmail,
                         linkedInUrl = "",
                         draftSubject = eval.referralDraftSubject.ifBlank { "Referral inquiry: ${job.title}" },
-                        draftMessage = eval.referralDraftBody,
+                        draftMessage = sanitizedRefBody,
                         status = ReferralStatus.PENDING.name,
                         sentAt = null,
                         createdAt = now

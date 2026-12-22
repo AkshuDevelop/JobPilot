@@ -100,6 +100,32 @@ fun ReferralReviewSheet(
                 )
             }
 
+            // Clear recipient card so user ALWAYS knows exactly who receives this referral
+            com.jobpilot.app.ui.components.ArchitecturalCard(
+                containerColor = if (referral.contactEmail.isNotBlank()) colors.card else colors.amberTint
+            ) {
+                Text(
+                    text = "RECIPIENT (TO)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (referral.contactEmail.isNotBlank()) colors.textMuted else colors.amber
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${referral.personName.ifBlank { "Unknown Contact" }} · ${referral.company}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (referral.contactEmail.isNotBlank()) {
+                        referral.contactEmail
+                    } else {
+                        "No verified email address yet — find a real contact via Referral Finder or message on LinkedIn before sending."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (referral.contactEmail.isNotBlank()) colors.emerald else colors.amber
+                )
+            }
+
             OutlinedTextField(
                 value = subject,
                 onValueChange = { subject = it },

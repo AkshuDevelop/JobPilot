@@ -71,7 +71,11 @@ class AppPreferences(private val context: Context) {
             }
 
             val rawModel = prefs[KEY_GEMINI_MODEL]?.trim().orEmpty()
-            val normalizedModel = if (rawModel.isBlank() || rawModel.equals("gemini-2.5-flash", ignoreCase = true)) {
+            val normalizedModel = if (
+                rawModel.isBlank() ||
+                rawModel.startsWith("gemini-2.0", ignoreCase = true) ||
+                rawModel.startsWith("gemini-2.5-flash", ignoreCase = true)
+            ) {
                 UserSettings.DEFAULT_GEMINI_MODEL
             } else {
                 rawModel

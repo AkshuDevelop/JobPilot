@@ -54,8 +54,8 @@ class GeminiClient(
     fun setModel(model: String) {
         val cleaned = model.trim()
         if (cleaned.isNotBlank()) {
-            // Silently migrate legacy deprecated model id so old saved prefs never 404
-            activeModel = if (cleaned.equals(LEGACY_DEPRECATED_MODEL, ignoreCase = true)) {
+            // Silently migrate legacy Gemini 2.0/2.5 model IDs so old saved prefs never 404 or stall
+            activeModel = if (isLegacyModel(cleaned)) {
                 DEFAULT_MODEL
             } else {
                 cleaned
@@ -174,6 +174,7 @@ class GeminiClient(
         val prompt = buildString {
             appendLine("Evaluate this job against the candidate's Master Resume and return ONE strict JSON object.")
             appendLine("CRITICAL IDENTITY RULE: You MUST write strictly as \"$realName\"${if (realEmail.isNotBlank()) " (\"$realEmail\")" else ""}. NEVER invent, substitute, or hallucinate any other person's name or email (never write \"Ankush\" or any placeholder name!).")
+            appendLine("CRITICAL EMAIL PROVENANCE RULE: NEVER guess, invent, or fabricate any recruiter email address (e.g. careers@company.com, hr@company.com, recruiting@company.com). Leave emailTo as \"\" unless the EXACT email address appears verbatim in the TARGET JOB description above!")
             appendLine("Follow every guardrail in system_instruction: strict honesty trace (ZERO invented numbers/skills/titles), every listed skill must appear in at least one project or experience bullet, 3-part Anti-Slop Audit (no cliches, no repeated leading verbs, no participial tails, no em dashes), and Indian resume format conventions.")
             appendLine()
             appendLine("=== TARGET JOB ===")
@@ -704,22 +705,30 @@ class GeminiClient(
         private const val LEGACY_DEPRECATED_MODEL = "gemini-2.5-flash"
         val SUPPORTED_MODELS: List<String> = listOf(
             "gemini-3.5-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-2.5-flash-lite",
-            "gemini-2.0-flash"
+            "gemini-3.1-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-3-pro-preview",
+            "gemini-3.1-pro-preview",
+            "gemini-flash-latest"
         )
         private val FALLBACK_CHAIN = listOf(
             "gemini-3.5-flash-lite",
-            "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
-            "gemini-3.5-flash"
+            "gemini-3.1-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-flash-latest"
         )
+        private fun isLegacyModel(id: String): Boolean {
+            val lower = id.lowercase()
+            return lower.startsWith("gemini-2.0") || lower == LEGACY_DEPRECATED_MODEL || lower == "gemini-2.5-flash-lite"
+        }
         private val RETRYABLE_HTTP_CODES = setOf(429, 500, 502, 503, 504)
         private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
         private const val SKILL_ASSET_PATH = "resume-tailor-skill.md"
-        private const val MAX_JD_CHARS = 12_000
-        private const val MAX_BENCHMARK_CHARS = 5_000
-        private const val MAX_RESUME_CHARS = 16_000
+        private const val MAX_JD_CHARS = 5_000
+        private const val MAX_BENCHMARK_CHARS = 2_500
+        private const val MAX_RESUME_CHARS = 10_000
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private const val FALLBACK_SYSTEM_INSTRUCTION =
