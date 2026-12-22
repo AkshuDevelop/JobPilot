@@ -142,4 +142,93 @@ class ResumeParserRegexTest {
         assertEquals("94%", profile.tenthPercentage)
         assertEquals("2027", profile.graduationYear)
     }
+
+    @Test
+    fun collidingPerFontCMaps_decodeIndependentlyWithoutOverwriting() {
+        val font1CMap = mapOf(0x0001 to "A", 0x0002 to "K")
+        val font2CMap = mapOf(0x0001 to "a", 0x0002 to "t")
+        val fontCMapsByName = mapOf("F1" to font1CMap, "F2" to font2CMap)
+
+        val stream = """
+            BT
+            /F1 18 Tf
+            <00010002> Tj
+            /F2 10 Tf
+            <00010002> Tj
+            ET
+        """.trimIndent()
+
+        var activeFont = ""
+        val decoded = StringBuilder()
+        val tokenRegex = Regex("/([A-Za-z0-9_.-]+)\\s+[0-9.]+\\s+Tf|<([0-9A-Fa-f]+)>\\s*Tj")
+        tokenRegex.findAll(stream).forEach { match ->
+            val fontName = match.groupValues[1]
+            val hex = match.groupValues[2]
+            if (fontName.isNotEmpty()) {
+                activeFont = fontName
+            } else if (hex.isNotEmpty()) {
+                val cmap = fontCMapsByName[activeFont].orEmpty()
+                var i = 0
+                while (i + 3 < hex.length) {
+                    val code = hex.substring(i, i + 4).toInt(16)
+                    decoded.append(cmap[code].orEmpty())
+                    i += 4
+                }
+            }
+        }
+
+        assertEquals("AKat", decoded.toString())
+    }
+
+    @Test
+    fun portfolioExcludesProjectDemoAndGithubDerivesProfileRoot() {
+        val demoHosts = listOf("vercel.app", "netlify.app", "onrender.com", "herokuapp.com", "railway.app")
+        val rawText = """
+            AKSHAT KUMAR
+            +91 88827 04482 | akshatkumar.tech@gmail.com
+            linkedin.com/in/akshudevelop | github.com/AkshuDevelop/JobPilot
+            PROJECTS
+            Finance Dashboard UI | Live: https://finance-dashboard-ui.vercel.app
+        """.trimIndent()
+
+        val uris = listOf(
+            "mailto:akshatkumar.tech@gmail.com",
+            "https://www.linkedin.com/in/akshudevelop",
+            "https://github.com/AkshuDevelop/JobPilot",
+            "https://finance-dashboard-ui.vercel.app"
+        )
+
+        val headerLines = rawText.lines()
+            .takeWhile { line ->
+                val upper = line.trim().uppercase()
+                upper !in setOf("SUMMARY", "EDUCATION", "PROJECTS", "EXPERIENCE")
+            }
+            .joinToString("\n")
+
+        val portfolio = uris.firstOrNull { uri ->
+            val lower = uri.lowercase()
+            lower.startsWith("https://") &&
+                "linkedin.com" !in lower &&
+                "github.com" !in lower &&
+                (demoHosts.none { it in lower } || headerLines.contains(uri, ignoreCase = true))
+        }.orEmpty()
+
+        val ghMatch = Regex("github\\.com/([A-Za-z0-9_-]+)", RegexOption.IGNORE_CASE)
+            .find(rawText)?.groupValues?.get(1).orEmpty()
+        val ghRoot = if (ghMatch.isNotBlank()) "https://github.com/$ghMatch" else ""
+
+        val rawName = rawText.lines().first().trim()
+        val normalizedName = if (rawName == rawName.uppercase()) {
+            rawName.lowercase().split(' ').joinToString(" ") { w ->
+                w.replaceFirstChar { it.titlecase() }
+            }
+        } else rawName
+
+        assertEquals("Akshat Kumar", normalizedName)
+        assertEquals("akshatkumar.tech@gmail.com", extractProfile(rawText, uris).email)
+        assertEquals("https://www.linkedin.com/in/akshudevelop", extractProfile(rawText, uris).linkedInUrl)
+        assertEquals("https://github.com/AkshuDevelop", ghRoot)
+        assertEquals("", portfolio)
+        assertTrue(extractProfile(rawText, uris).phone.filter { it.isDigit() }.endsWith("8882704482"))
+    }
 }

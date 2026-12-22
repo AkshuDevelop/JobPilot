@@ -2,6 +2,14 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.6.2] - 2026-12-22
+
+### Fixed
+- **Per-Font `ToUnicode` CMap Resolution (`ResumeParser`)**: Fixed the colliding merged CMap bug where subsetted PDF fonts overwrote each other's glyph IDs (causing gibberish names/emails on Overleaf/LaTeX/Docs PDFs). Now resolves indirect `/Font` -> `/ToUnicode` mappings per object number and tracks the active `/Fx ... Tf` font inside every content stream.
+- **Portfolio Link Precision**: Excludes project demo links (`vercel.app`, `netlify.app`, `onrender.com`, `herokuapp.com`, `railway.app`) unless clearly personal/header links, so project "Live" demos are never misclassified as your portfolio URL.
+- **GitHub & LinkedIn Profile Normalization**: Always prefers/derives the root profile URL (`https://github.com/<username>`) over repo subpaths and extracts full `linkedin.com/in/<slug>` with or without `https://` / `www.`.
+- **Header Name & Email Cleanliness**: Cleanly extracts ALL-CAPS or Title-Case human names from the top header (e.g. `AKSHAT KUMAR` -> `Akshat Kumar`) and strict printable ASCII emails prioritizing `mailto:` annotations.
+
 ## [0.6.1] - 2026-12-22
 
 ### Fixed

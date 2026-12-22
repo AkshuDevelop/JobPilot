@@ -17,12 +17,17 @@ import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 
 /**
- * Pure Android/Kotlin PDF text extractor, `/URI` annotation reader, `ToUnicode` CMap decoder,
+ * Pure Android/Kotlin PDF text extractor, `/URI` annotation reader, **per-font** `ToUnicode` CMap decoder,
  * and deterministic zero-AI Master Resume / ApplicantProfile importer.
  *
- * Zero heavy external PDF dependencies: supports uncompressed PDF streams,
- * FlateDecode zlib streams, `ToUnicode` CMap (`beginbfchar`/`beginbfrange`),
- * `Tj`/`TJ` text operators, `/URI (...)` & `/URI <...>` link annotations, and UTF-8 fallback.
+ * Key architecture (v0.6.2):
+ * - Parses PDF indirect object numbers (`N G obj ... endobj`) so each font's `ToUnicode` CMap is stored
+ *   and resolved strictly per font resource name (`/F1`, `/F2`, ...) tracked via `Tf` operators.
+ *   Never merges subsetted font CMaps into a single colliding global map!
+ * - Extracts `/URI (...)` and `/URI <...>` annotations from both raw bytes and FlateDecode streams.
+ * - Strictly excludes project demo links (`vercel.app`, `netlify.app`, `onrender.com`, etc.) from `portfolioUrl`.
+ * - Normalizes GitHub strictly to profile root (`https://github.com/<username>`) and LinkedIn to
+ *   `https://www.linkedin.com/in/<slug>`.
  */
 class ResumeParser(
     private val context: Context,
@@ -30,9 +35,6 @@ class ResumeParser(
     private val json: Json
 ) {
 
-    /**
-     * Reads bytes from [uri] and extracts readable text from a PDF document.
-     */
     suspend fun extractTextFromPdfUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         try {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -60,9 +62,8 @@ class ResumeParser(
     }
 
     /**
-     * Zero-AI instant extraction for Onboarding: parses PDF `/URI` annotations, `ToUnicode` CMap,
+     * Zero-AI instant extraction for Onboarding: parses PDF `/URI` annotations, per-font `ToUnicode` CMaps,
      * and deterministic contact/education regexes immediately with NO Gemini call.
-     * Returns `Pair(ApplicantProfile, ResumeProfileEntity(id = 1))`.
      */
     suspend fun extractApplicantProfileFromUri(
         uri: Uri,
@@ -117,12 +118,6 @@ class ResumeParser(
         }
     }
 
-    /**
-     * Extracts text + `/URI` annotations, runs deterministic regex extraction FIRST,
-     * calls Gemini to structure projects/experience/skills if a key is configured,
-     * and ALWAYS preserves verified local `/URI` / `mailto:` / phone contact fields
-     * so Gemini can never overwrite clean values with gibberish or bare `"linkedin.com"`.
-     */
     suspend fun importMasterResume(uri: Uri, fileName: String): Result<ResumeProfileEntity> =
         withContext(Dispatchers.IO) {
             val bytes = try {
@@ -163,13 +158,15 @@ class ResumeParser(
                 normalizePhone(aiData?.phone.orEmpty())
             }
             val finalLinkedIn = localProfile.linkedInUrl.ifBlank {
-                normalizeFullProfileUrl(aiData?.linkedIn.orEmpty(), "linkedin.com/in/").orEmpty()
+                normalizeLinkedInUrl(aiData?.linkedIn.orEmpty()).orEmpty()
             }
             val finalGithub = localProfile.githubUrl.ifBlank {
-                normalizeGithubProfileUrl(aiData?.github.orEmpty())
+                normalizeGithubProfileRoot(aiData?.github.orEmpty()).orEmpty()
             }
             val finalPortfolio = localProfile.portfolioUrl.ifBlank {
-                aiData?.portfolio.orEmpty().trim().takeIf { isValidPortfolioUrl(it) }.orEmpty()
+                aiData?.portfolio.orEmpty().trim()
+                    .takeIf { isValidPersonalPortfolioUrl(it, finalName, finalGithub, inHeader = false) }
+                    .orEmpty()
             }
             val finalLocation = aiData?.location?.trim().orEmpty().ifBlank { localProfile.currentLocation }
 
@@ -211,16 +208,140 @@ class ResumeParser(
             return plain to extractUrisFromText(plain)
         }
 
-        // Collect all raw & decompressed streams once
-        val decodedStreams = mutableListOf<String>()
         val uriSet = linkedSetOf<String>()
         extractUriAnnotationsFromText(rawLatin1, uriSet)
 
+        // Per-object structures for TRUE per-font ToUnicode CMap resolution
+        val toUnicodeByObjNum = mutableMapOf<Int, Map<Int, String>>()
+        val fontToUnicodeRef = mutableMapOf<Int, Int>()
+        val fontResourceDictsByObjNum = mutableMapOf<Int, Map<String, Int>>()
+        val fontResourceMap = mutableMapOf<String, Int>()
+        val contentStreams = mutableListOf<String>()
+
+        // Walk PDF indirect objects: "<objNum> <gen> obj ... endobj"
+        var objSearchPos = 0
+        val objMatches = OBJ_START_REGEX.findAll(rawLatin1).toList()
+
+        if (objMatches.isNotEmpty()) {
+            for (objMatch in objMatches) {
+                val objNum = objMatch.groupValues[1].toIntOrNull() ?: continue
+                val objBodyStart = objMatch.range.last + 1
+                val objBodyEnd = rawLatin1.indexOf("endobj", objBodyStart).takeIf { it >= 0 } ?: continue
+                val objDictAndStream = rawLatin1.substring(objBodyStart, objBodyEnd)
+
+                // Check for /ToUnicode N G R inside font dictionaries
+                TO_UNICODE_REF_REGEX.find(objDictAndStream)?.let { refMatch ->
+                    refMatch.groupValues[1].toIntOrNull()?.let { targetObj ->
+                        fontToUnicodeRef[objNum] = targetObj
+                    }
+                }
+
+                // Check for inline /Font << /F1 12 0 R /F2 15 0 R ... >> resource dictionaries
+                FONT_DICT_INLINE_REGEX.findAll(objDictAndStream).forEach { dictMatch ->
+                    val parsed = parseFontResourceEntries(dictMatch.groupValues[1])
+                    if (parsed.isNotEmpty()) {
+                        fontResourceMap.putAll(parsed)
+                        fontResourceDictsByObjNum[objNum] = parsed
+                    }
+                }
+
+                // If the object itself is a font resource dictionary (contains /F1 12 0 R entries without /Type /Font)
+                if (!objDictAndStream.contains("/ToUnicode") && !objDictAndStream.contains("stream")) {
+                    val directEntries = parseFontResourceEntries(objDictAndStream)
+                    if (directEntries.isNotEmpty()) {
+                        fontResourceDictsByObjNum[objNum] = directEntries
+                        fontResourceMap.putAll(directEntries)
+                    }
+                }
+
+                // Decode any stream belonging to this object
+                val streamIdx = objDictAndStream.indexOf("stream")
+                if (streamIdx >= 0) {
+                    val dictBeforeStream = objDictAndStream.substring(0, streamIdx)
+                    val isFlate = dictBeforeStream.contains("/FlateDecode") || dictBeforeStream.contains("/Fl ")
+
+                    var relStart = streamIdx + 6
+                    if (relStart < objDictAndStream.length && objDictAndStream[relStart] == '\r') relStart++
+                    if (relStart < objDictAndStream.length && objDictAndStream[relStart] == '\n') relStart++
+                    val absDataStart = objBodyStart + relStart
+                    val absStreamEnd = rawLatin1.indexOf("endstream", absDataStart)
+                    if (absStreamEnd > absDataStart && absStreamEnd <= objBodyEnd) {
+                        var absDataEnd = absStreamEnd
+                        while (absDataEnd > absDataStart &&
+                            (bytes[absDataEnd - 1] == '\n'.code.toByte() || bytes[absDataEnd - 1] == '\r'.code.toByte())
+                        ) {
+                            absDataEnd--
+                        }
+                        if (absDataEnd > absDataStart) {
+                            val slice = bytes.copyOfRange(absDataStart, absDataEnd)
+                            val decoded = if (isFlate) {
+                                decompressFlate(slice)
+                            } else {
+                                String(slice, StandardCharsets.ISO_8859_1)
+                            }
+                            if (!decoded.isNullOrBlank()) {
+                                extractUriAnnotationsFromText(decoded, uriSet)
+                                if (decoded.contains("beginbfchar") || decoded.contains("beginbfrange")) {
+                                    val fontMap = mutableMapOf<Int, String>()
+                                    parseToUnicodeCMap(decoded, fontMap)
+                                    if (fontMap.isNotEmpty()) {
+                                        toUnicodeByObjNum[objNum] = fontMap
+                                    }
+                                } else {
+                                    contentStreams += decoded
+                                }
+                            }
+                        }
+                    }
+                }
+                objSearchPos = objBodyEnd
+            }
+        }
+
+        // Also handle indirect /Font N 0 R resource references from page dictionaries
+        FONT_DICT_REF_REGEX.findAll(rawLatin1).forEach { refMatch ->
+            val refObjNum = refMatch.groupValues[1].toIntOrNull() ?: return@forEach
+            fontResourceDictsByObjNum[refObjNum]?.let { fontResourceMap.putAll(it) }
+        }
+
+        // Resolve fontResourceName -> its EXACT own ToUnicode CMap (never merged across fonts!)
+        val fontCMapsByName = mutableMapOf<String, Map<Int, String>>()
+        fontResourceMap.forEach { (fontName, fontObjNum) ->
+            val toUniObjNum = fontToUnicodeRef[fontObjNum]
+            val cMap = toUniObjNum?.let { toUnicodeByObjNum[it] }
+                ?: toUnicodeByObjNum[fontObjNum]
+            if (cMap != null && cMap.isNotEmpty()) {
+                fontCMapsByName[fontName] = cMap
+            }
+        }
+
+        // Also handle fallback content extraction if no obj headers matched
+        if (contentStreams.isEmpty() && objSearchPos == 0) {
+            contentStreams.addAll(extractLooseStreams(bytes, rawLatin1, uriSet))
+        }
+
+        // Extract text from every content stream using TRUE per-font CMap lookup
+        val streamTexts = contentStreams.mapNotNull { stream ->
+            val textOps = extractTextFromContentStream(stream, fontCMapsByName)
+            textOps.takeIf { it.isNotBlank() }
+        }
+
+        val combined = streamTexts.joinToString("\n").cleanExtractedText()
+        val finalText = if (combined.length >= 40) combined else fallbackUtf8Scan(bytes).cleanExtractedText()
+        extractUrisFromText(finalText).forEach { uriSet.add(it) }
+        return finalText to uriSet.toList()
+    }
+
+    private fun extractLooseStreams(
+        bytes: ByteArray,
+        rawLatin1: String,
+        uriSet: MutableSet<String>
+    ): List<String> {
+        val out = mutableListOf<String>()
         var cursor = 0
         while (cursor < bytes.size) {
             val streamStartIdx = rawLatin1.indexOf("stream", cursor)
             if (streamStartIdx < 0) break
-
             val dictWindowStart = (streamStartIdx - 512).coerceAtLeast(0)
             val dictSnippet = rawLatin1.substring(dictWindowStart, streamStartIdx)
             val isFlate = dictSnippet.contains("/FlateDecode") || dictSnippet.contains("/Fl ")
@@ -228,7 +349,6 @@ class ResumeParser(
             var dataStart = streamStartIdx + 6
             if (dataStart < bytes.size && bytes[dataStart] == '\r'.code.toByte()) dataStart++
             if (dataStart < bytes.size && bytes[dataStart] == '\n'.code.toByte()) dataStart++
-
             val streamEndIdx = rawLatin1.indexOf("endstream", dataStart)
             if (streamEndIdx < 0) break
 
@@ -238,62 +358,47 @@ class ResumeParser(
             ) {
                 dataEnd--
             }
-
             if (dataEnd > dataStart) {
                 val slice = bytes.copyOfRange(dataStart, dataEnd)
-                val decoded = if (isFlate) {
-                    decompressFlate(slice)
-                } else {
-                    String(slice, StandardCharsets.ISO_8859_1)
-                }
+                val decoded = if (isFlate) decompressFlate(slice) else String(slice, StandardCharsets.ISO_8859_1)
                 if (!decoded.isNullOrBlank()) {
-                    decodedStreams += decoded
                     extractUriAnnotationsFromText(decoded, uriSet)
+                    if (!decoded.contains("beginbfchar") && !decoded.contains("beginbfrange")) {
+                        out += decoded
+                    }
                 }
             }
-
             cursor = streamEndIdx + 9
         }
+        return out
+    }
 
-        // Pass 1: Build combined ToUnicode CMap from all CMap streams
-        val cMap = mutableMapOf<Int, String>()
-        decodedStreams.forEach { stream ->
-            if (stream.contains("beginbfchar") || stream.contains("beginbfrange")) {
-                parseToUnicodeCMap(stream, cMap)
+    private fun parseFontResourceEntries(dictBody: String): Map<String, Int> {
+        val map = mutableMapOf<String, Int>()
+        FONT_ENTRY_REGEX.findAll(dictBody).forEach { match ->
+            val name = match.groupValues[1].trim()
+            val objNum = match.groupValues[2].toIntOrNull()
+            if (name.isNotBlank() && objNum != null) {
+                map[name] = objNum
             }
         }
-
-        // Pass 2: Extract text from all content streams using the CMap lookup
-        val streamTexts = mutableListOf<String>()
-        decodedStreams.forEach { stream ->
-            if (stream.contains("beginbfchar") || stream.contains("beginbfrange")) return@forEach
-            val textOps = extractTextFromContentStream(stream, cMap)
-            if (textOps.isNotBlank()) {
-                streamTexts += textOps
-            }
-        }
-
-        val combined = streamTexts.joinToString("\n").cleanExtractedText()
-        val finalText = if (combined.length >= 40) combined else fallbackUtf8Scan(bytes).cleanExtractedText()
-        extractUrisFromText(finalText).forEach { uriSet.add(it) }
-        return finalText to uriSet.toList()
+        return map
     }
 
     /**
      * Parses PDF `ToUnicode` CMap `beginbfchar` and `beginbfrange` mappings into [outMap].
      */
     internal fun parseToUnicodeCMap(cMapText: String, outMap: MutableMap<Int, String>) {
-        // beginbfchar ... endbfchar: <srcHex> <dstHex>
         BFCHAR_BLOCK_REGEX.findAll(cMapText).forEach { blockMatch ->
             val block = blockMatch.groupValues[1]
             BFCHAR_ENTRY_REGEX.findAll(block).forEach { entry ->
-                val src = entry.groupValues[1].filter { !it.isWhitespace() }.toIntOrNull(16) ?: return@forEach
+                val srcHex = entry.groupValues[1].filter { !it.isWhitespace() }
+                val src = srcHex.toIntOrNull(16) ?: return@forEach
                 val dst = decodeUtf16Hex(entry.groupValues[2])
                 if (dst.isNotEmpty()) outMap[src] = dst
             }
         }
 
-        // beginbfrange ... endbfrange: <start> <end> <dstStart> OR <start> <end> [<dst1> <dst2> ...]
         BFRANGE_BLOCK_REGEX.findAll(cMapText).forEach { blockMatch ->
             val block = blockMatch.groupValues[1]
             BFRANGE_ARRAY_REGEX.findAll(block).forEach { entry ->
@@ -324,12 +429,10 @@ class ResumeParser(
     }
 
     internal fun extractUriAnnotationsFromText(text: String, out: MutableSet<String>) {
-        // /URI (https://...) or /URI (mailto:...)
         URI_PAREN_REGEX.findAll(text).forEach { match ->
             val raw = unescapePdfLiteral(match.groupValues[1]).trim()
             if (raw.isNotBlank()) out.add(raw)
         }
-        // /URI <68747470...>
         URI_HEX_REGEX.findAll(text).forEach { match ->
             val decoded = decodePdfHexString(match.groupValues[1], emptyMap()).trim()
             if (decoded.isNotBlank()) out.add(decoded)
@@ -343,11 +446,17 @@ class ResumeParser(
         rawText: String,
         uris: List<String> = emptyList()
     ): ApplicantProfile {
+        val headerLines = extractHeaderLines(rawText)
+        val headerText = headerLines.joinToString("\n")
+        val headerUris = extractUrisFromText(headerText)
         val allUris = (uris + extractUrisFromText(rawText))
             .map { it.trim().trimEnd('.', ',', ';', ')') }
             .filter { it.isNotBlank() }
 
-        // 1. Email: prefer mailto: URI annotation first, then clean ASCII regex
+        // 1. Full Name: top header lines (cleanly title-casing ALL-CAPS names like "AKSHAT KUMAR")
+        val fullName = extractNameHeuristic(rawText)
+
+        // 2. Email: prefer mailto: URI annotation first, then clean ASCII regex
         val mailtoEmail = allUris.firstOrNull { it.startsWith("mailto:", ignoreCase = true) }
             ?.removePrefix("mailto:")?.removePrefix("MAILTO:")
             ?.substringBefore('?')
@@ -359,34 +468,38 @@ class ResumeParser(
                 .firstOrNull { isCleanEmail(it) }
                 .orEmpty()
 
-        // 2. Phone: robust Indian + international phone matcher (10..13 normalized digits)
+        // 3. Phone: robust Indian + international phone matcher (10..13 normalized digits)
         val phone = extractBestPhone(rawText)
 
-        // 3. LinkedIn: prefer full /in/<handle> from URIs first, then text (never bare linkedin.com)
-        val linkedInUrl = allUris.firstNotNullOfOrNull { normalizeFullProfileUrl(it, "linkedin.com/in/") }
-            ?: LINKEDIN_REGEX.find(rawText)?.value?.let { normalizeFullProfileUrl(it, "linkedin.com/in/") }
+        // 4. LinkedIn: full https://www.linkedin.com/in/<slug> (matching with or without https:// / www.)
+        val linkedInUrl = allUris.firstNotNullOfOrNull { normalizeLinkedInUrl(it) }
+            ?: LINKEDIN_REGEX.find(rawText)?.value?.let { normalizeLinkedInUrl(it) }
             ?: ""
 
-        // 4. GitHub: prefer profile root github.com/<username> over repo subpaths
-        val githubCandidates = (allUris + GITHUB_REGEX.findAll(rawText).map { it.value }.toList())
-            .mapNotNull { normalizeGithubProfileUrl(it).takeIf(String::isNotBlank) }
+        // 5. GitHub: ALWAYS prefer exact profile root https://github.com/<username> (zero extra /repo segment!)
+        val rawGithubCandidates = allUris.filter { it.contains("github.com/", ignoreCase = true) } +
+            GITHUB_REGEX.findAll(rawText).map { it.value }.toList()
+        val exactRoots = rawGithubCandidates
+            .mapNotNull { normalizeGithubProfileRoot(it, requireRootOnly = true) }
             .distinct()
-        val githubUrl = githubCandidates.firstOrNull { it.count { ch -> ch == '/' } <= 3 }
-            ?: githubCandidates.firstOrNull()
+        val derivedRoots = rawGithubCandidates
+            .mapNotNull { normalizeGithubProfileRoot(it, requireRootOnly = false) }
+            .distinct()
+        val githubUrl = exactRoots.firstOrNull() ?: derivedRoots.firstOrNull().orEmpty()
+
+        // 6. Portfolio: ONLY real personal portfolio links (NEVER project demo links on vercel/netlify/onrender!)
+        val portfolioUrl = headerUris.firstOrNull {
+            isValidPersonalPortfolioUrl(it, fullName, githubUrl, inHeader = true)
+        }?.let { ensureHttps(it) }
+            ?: allUris.firstOrNull {
+                isValidPersonalPortfolioUrl(it, fullName, githubUrl, inHeader = false)
+            }?.let { ensureHttps(it) }
             ?: ""
-
-        // 5. Portfolio: non-social clean https URL
-        val portfolioUrl = allUris.firstOrNull { isValidPortfolioUrl(it) }
-            ?.let { ensureHttps(it) }
-            .orEmpty()
-
-        // 6. Full Name: smart top-lines heuristic skipping URLs, emails, phones, headers
-        val fullName = extractNameHeuristic(rawText)
 
         // 7. Education & marks regexes
         val college = extractCollege(rawText)
         val degree = DEGREE_REGEX.find(rawText)?.value?.trim().orEmpty()
-        val branch = extractBranch(rawText)
+        val branch = BRANCH_REGEX.find(rawText)?.value?.trim().orEmpty()
         val graduationYear = GRAD_YEAR_REGEX.find(rawText)?.groupValues?.get(1)?.trim()
             ?: YEAR_RANGE_END_REGEX.find(rawText)?.groupValues?.get(1)?.trim()
             ?: ""
@@ -416,6 +529,26 @@ class ResumeParser(
         )
     }
 
+    private fun extractHeaderLines(rawText: String): List<String> {
+        val result = mutableListOf<String>()
+        for (line in rawText.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isBlank()) continue
+            val lower = trimmed.lowercase(Locale.US)
+            if (lower in SECTION_HEADER_STOP_WORDS ||
+                lower.startsWith("projects") ||
+                lower.startsWith("education") ||
+                lower.startsWith("experience") ||
+                lower.startsWith("summary")
+            ) {
+                break
+            }
+            result += trimmed
+            if (result.size >= 8) break
+        }
+        return result
+    }
+
     private fun extractUrisFromText(text: String): List<String> =
         RAW_URL_REGEX.findAll(text).map { it.value.trimEnd('.', ',', ';', ')') }.toList()
 
@@ -431,7 +564,6 @@ class ResumeParser(
         val candidate = raw.trim().replace(Regex("\\s+"), " ")
         val digits = candidate.filter { it.isDigit() }
         if (digits.length !in 10..13) return ""
-        // Exclude year ranges like 2023-2027 concatenated with anything
         if (candidate.startsWith("20") && digits.length == 10 && candidate.contains("202")) return ""
         return candidate
     }
@@ -442,33 +574,51 @@ class ResumeParser(
         return EMAIL_REGEX.matches(value)
     }
 
-    private fun normalizeFullProfileUrl(raw: String, requiredPath: String): String? {
-        val trimmed = raw.trim().trimEnd('.', ',', ';', ')')
+    private fun normalizeLinkedInUrl(raw: String): String? {
+        val match = LINKEDIN_REGEX.find(raw.trim()) ?: return null
+        val slug = match.groupValues[1].trim('/')
+        if (slug.isBlank()) return null
+        return "https://www.linkedin.com/in/$slug"
+    }
+
+    private fun normalizeGithubProfileRoot(raw: String, requireRootOnly: Boolean = false): String? {
+        val match = GITHUB_REGEX.find(raw.trim()) ?: return null
+        val username = match.groupValues[1].trim('/')
+        val rest = match.groupValues[2].trim('/')
+        if (username.isBlank()) return null
+        if (username.lowercase(Locale.US) in GITHUB_RESERVED_PATHS) return null
+        if (requireRootOnly && rest.isNotBlank()) return null
+        return "https://github.com/$username"
+    }
+
+    private fun isValidPersonalPortfolioUrl(
+        raw: String,
+        fullName: String,
+        githubUrl: String,
+        inHeader: Boolean
+    ): Boolean {
+        val trimmed = raw.trim()
         val lower = trimmed.lowercase(Locale.US)
-        if (!lower.contains(requiredPath)) return null
-        val cleaned = ensureHttps(trimmed)
-        // Reject bare domain with empty handle
-        val afterPath = cleaned.substringAfter(requiredPath, "").trim('/')
-        if (afterPath.isBlank()) return null
-        return cleaned
-    }
-
-    private fun normalizeGithubProfileUrl(raw: String): String {
-        val trimmed = raw.trim().trimEnd('.', ',', ';', ')')
-        val match = GITHUB_REGEX.find(trimmed) ?: return ""
-        val path = match.groupValues[1].trim('/')
-        if (path.isBlank()) return ""
-        val firstSeg = path.substringBefore('/').lowercase(Locale.US)
-        if (firstSeg in GITHUB_RESERVED_PATHS) return ""
-        return "https://github.com/$path"
-    }
-
-    private fun isValidPortfolioUrl(raw: String): Boolean {
-        val lower = raw.trim().lowercase(Locale.US)
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         if (lower.contains("mailto:")) return false
         if (lower.contains("linkedin.com") || lower.contains("github.com")) return false
-        return IGNORED_URL_DOMAINS.none { lower.contains(it) }
+        if (IGNORED_URL_DOMAINS.any { lower.contains(it) }) return false
+
+        val isProjectHost = PROJECT_DEMO_HOSTS.any { lower.contains(it) }
+        if (isProjectHost) {
+            if (inHeader) return true
+            // Allow only if the domain clearly includes the candidate's name or GitHub handle
+            val handle = githubUrl.substringAfterLast('/', "").lowercase(Locale.US)
+            val nameTokens = fullName.lowercase(Locale.US)
+                .split(Regex("\\s+"))
+                .filter { it.length >= 4 }
+            val host = lower.substringAfter("://").substringBefore('/')
+            val matchesOwner = (handle.length >= 4 && host.contains(handle)) ||
+                nameTokens.any { host.contains(it) }
+            return matchesOwner
+        }
+
+        return inHeader
     }
 
     private fun ensureHttps(url: String): String {
@@ -494,14 +644,9 @@ class ResumeParser(
             .orEmpty()
     }
 
-    private fun extractBranch(text: String): String {
-        val match = BRANCH_REGEX.find(text) ?: return ""
-        return match.value.trim()
-    }
-
     private fun extractNameHeuristic(text: String): String {
-        return text.lineSequence()
-            .take(12)
+        val candidate = text.lineSequence()
+            .take(10)
             .map { it.trim() }
             .firstOrNull { line ->
                 val lower = line.lowercase(Locale.US)
@@ -517,6 +662,16 @@ class ResumeParser(
                     line.split(Regex("\\s+")).size in 2..4 &&
                     line.all { it.isLetter() || it == ' ' || it == '.' || it == '-' }
             }.orEmpty()
+
+        // Convert pure ALL-CAPS name ("AKSHAT KUMAR") to clean Title Case ("Akshat Kumar")
+        return if (candidate.isNotBlank() && candidate == candidate.uppercase(Locale.US)) {
+            candidate.split(Regex("\\s+"))
+                .joinToString(" ") { word ->
+                    word.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) }
+                }
+        } else {
+            candidate
+        }
     }
 
     private fun decompressFlate(data: ByteArray): String? {
@@ -544,13 +699,31 @@ class ResumeParser(
         }.getOrNull()
     }
 
-    private fun extractTextFromContentStream(content: String, cMap: Map<Int, String>): String {
+    /**
+     * Extracts text from a PDF content stream using **strictly per-font** `ToUnicode` CMap lookup.
+     * Tracks the active font name whenever encountering `/<fontName> <size> Tf`.
+     */
+    internal fun extractTextFromContentStream(
+        content: String,
+        fontCMapsByName: Map<String, Map<Int, String>>
+    ): String {
         val out = StringBuilder()
         var i = 0
         val len = content.length
         var inTextBlock = false
+        var activeFontName = ""
 
         while (i < len) {
+            // Detect active font switch: /F1 10 Tf
+            if (content[i] == '/') {
+                val tfMatch = TF_OPERATOR_REGEX.find(content, i)
+                if (tfMatch != null && tfMatch.range.first == i) {
+                    activeFontName = tfMatch.groupValues[1]
+                    i = tfMatch.range.last + 1
+                    continue
+                }
+            }
+
             if (i + 2 <= len && content[i] == 'B' && content[i + 1] == 'T' &&
                 isBoundary(content, i - 1) && isBoundary(content, i + 2)
             ) {
@@ -566,6 +739,8 @@ class ResumeParser(
                 i += 2
                 continue
             }
+
+            val activeCMap = fontCMapsByName[activeFontName].orEmpty()
 
             if (inTextBlock || content.contains("Tj") || content.contains("TJ")) {
                 when (content[i]) {
@@ -590,7 +765,7 @@ class ResumeParser(
                             if (endBracket > i) {
                                 val after = content.substring(endBracket + 1, (endBracket + 8).coerceAtMost(len)).trimStart()
                                 if (after.startsWith("TJ")) {
-                                    out.append(extractTextFromTjArray(content.substring(i + 1, endBracket), cMap))
+                                    out.append(extractTextFromTjArray(content.substring(i + 1, endBracket), activeCMap))
                                     out.append(' ')
                                     i = endBracket + 1
                                     continue
@@ -604,7 +779,7 @@ class ResumeParser(
                             if (closeIdx > i) {
                                 val after = content.substring(closeIdx + 1, (closeIdx + 8).coerceAtMost(len)).trimStart()
                                 if (after.startsWith("Tj") || after.startsWith("'") || after.startsWith("\"")) {
-                                    out.append(decodePdfHexString(content.substring(i + 1, closeIdx), cMap))
+                                    out.append(decodePdfHexString(content.substring(i + 1, closeIdx), activeCMap))
                                     i = closeIdx + 1
                                     continue
                                 }
@@ -748,47 +923,45 @@ class ResumeParser(
         if (cleaned.isEmpty()) return ""
         val padded = if (cleaned.length % 2 == 1) "${cleaned}0" else cleaned
 
-        // 1. Check ToUnicode CMap first (2-byte CID lookup, then 1-byte fallback)
         if (cMap.isNotEmpty()) {
-            val mapped = StringBuilder()
-            var idx = 0
-            var matchedAny = false
-            while (idx + 4 <= padded.length) {
-                val cid2 = padded.substring(idx, idx + 4).toIntOrNull(16)
-                val hit2 = cid2?.let { cMap[it] }
-                if (hit2 != null) {
-                    mapped.append(hit2)
-                    matchedAny = true
+            // Try 2-byte CID lookup strictly against this font's CMap
+            if (padded.length % 4 == 0) {
+                val mapped2 = StringBuilder()
+                var idx = 0
+                var hitCount = 0
+                while (idx + 4 <= padded.length) {
+                    val cid2 = padded.substring(idx, idx + 4).toIntOrNull(16)
+                    val hit = cid2?.let { cMap[it] }
+                    if (hit != null) {
+                        mapped2.append(hit)
+                        hitCount++
+                    }
                     idx += 4
-                } else {
-                    break
+                }
+                if (hitCount > 0 && hitCount == padded.length / 4) {
+                    return mapped2.toString()
                 }
             }
-            if (matchedAny && idx == padded.length) {
-                return mapped.toString()
-            }
 
-            // Try 1-byte glyph lookup
+            // Try 1-byte glyph lookup strictly against this font's CMap
             val mapped1 = StringBuilder()
-            var all1 = true
+            var hitCount1 = 0
             var j = 0
             while (j + 2 <= padded.length) {
                 val cid1 = padded.substring(j, j + 2).toIntOrNull(16)
-                val hit1 = cid1?.let { cMap[it] }
-                if (hit1 != null) {
-                    mapped1.append(hit1)
-                } else {
-                    all1 = false
-                    break
+                val hit = cid1?.let { cMap[it] }
+                if (hit != null) {
+                    mapped1.append(hit)
+                    hitCount1++
                 }
                 j += 2
             }
-            if (all1 && mapped1.isNotEmpty()) {
+            if (hitCount1 > 0 && hitCount1 == padded.length / 2) {
                 return mapped1.toString()
             }
         }
 
-        // 2. Fallback to UTF-16BE (if BOM present) or ISO-8859-1
+        // Fallback if this font has no ToUnicode CMap
         val bytes = ByteArray(padded.length / 2) { idx ->
             padded.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
         }
@@ -856,10 +1029,17 @@ class ResumeParser(
     companion object {
         private const val MAX_DECOMPRESSED_STREAM_BYTES = 2 * 1024 * 1024
 
+        private val OBJ_START_REGEX = Regex("\\b(\\d+)\\s+\\d+\\s+obj\\b")
+        private val TO_UNICODE_REF_REGEX = Regex("/ToUnicode\\s+(\\d+)\\s+\\d+\\s+R\\b")
+        private val FONT_DICT_INLINE_REGEX = Regex("/Font\\s*<<(.*?)>>", setOf(RegexOption.DOT_MATCHES_ALL))
+        private val FONT_DICT_REF_REGEX = Regex("/Font\\s+(\\d+)\\s+\\d+\\s+R\\b")
+        private val FONT_ENTRY_REGEX = Regex("/([A-Za-z0-9_.-]+)\\s+(\\d+)\\s+\\d+\\s+R\\b")
+        private val TF_OPERATOR_REGEX = Regex("/([A-Za-z0-9_.-]+)\\s+[0-9.]+\\s+Tf\\b")
+
         private val EMAIL_REGEX = Regex("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}")
         private val PHONE_REGEX = Regex("(?:\\+\\d{1,3}[\\s.-]?)?(?:\\(?\\d{3,5}\\)?[\\s.-]?){1,3}\\d{3,5}")
-        private val LINKEDIN_REGEX = Regex("(?:https?://)?(?:www\\.)?linkedin\\.com/in/[a-zA-Z0-9_-]+/?", RegexOption.IGNORE_CASE)
-        private val GITHUB_REGEX = Regex("(?:https?://)?(?:www\\.)?github\\.com/([a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?)", RegexOption.IGNORE_CASE)
+        private val LINKEDIN_REGEX = Regex("(?:https?://)?(?:www\\.)?linkedin\\.com/in/([a-zA-Z0-9_-]+)/?", RegexOption.IGNORE_CASE)
+        private val GITHUB_REGEX = Regex("(?:https?://)?(?:www\\.)?github\\.com/([a-zA-Z0-9_.-]+)(?:/([a-zA-Z0-9_.-]+))?", RegexOption.IGNORE_CASE)
         private val RAW_URL_REGEX = Regex("https?://[a-zA-Z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+", RegexOption.IGNORE_CASE)
 
         private val URI_PAREN_REGEX = Regex("/URI\\s*\\(((?:\\\\.|[^\\\\)])+)\\)")
@@ -908,6 +1088,10 @@ class ResumeParser(
         private val IGNORED_URL_DOMAINS = listOf(
             "fonts.googleapis", "fonts.gstatic", "w3.org", "schemas", "adobe.com",
             "orcid.org", "doi.org", "drive.google", "docs.google"
+        )
+        private val PROJECT_DEMO_HOSTS = listOf(
+            "vercel.app", "netlify.app", "onrender.com", "herokuapp.com",
+            "railway.app", "pages.dev", "web.app", "streamlit.app"
         )
         private val GITHUB_RESERVED_PATHS = setOf(
             "features", "topics", "explore", "settings", "notifications", "login", "signup", "orgs", "marketplace"
