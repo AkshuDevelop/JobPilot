@@ -201,9 +201,9 @@ fun PortalLoginsScreen(
                     ) {
                         if (status == PortalSessionStatus.SIGNED_IN) {
                             SecondaryPillButton(
-                                text = "Re-verify",
+                                text = "Re-login",
                                 leadingIcon = Icons.Outlined.Refresh,
-                                onClick = { onReverifyPortal(portal) },
+                                onClick = { onSignInPortal(portal) },
                                 modifier = Modifier.weight(1f)
                             )
                             SecondaryPillButton(

@@ -2,10 +2,12 @@ package com.jobpilot.app.ui.sheets
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -14,6 +16,8 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -103,6 +107,35 @@ fun PortalLoginSheet(
     var showPasteCookieDialog by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
+    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        pendingFileCallback?.onReceiveValue(
+            if (uris.isNullOrEmpty()) null else uris.toTypedArray()
+        )
+        pendingFileCallback = null
+    }
+
+    fun openFilePicker(callback: ValueCallback<Array<Uri>>?) {
+        pendingFileCallback?.onReceiveValue(null)
+        pendingFileCallback = callback
+        runCatching {
+            fileChooserLauncher.launch(
+                arrayOf(
+                    "application/pdf",
+                    "application/msword",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "image/*",
+                    "*/*"
+                )
+            )
+        }.onFailure {
+            pendingFileCallback?.onReceiveValue(null)
+            pendingFileCallback = null
+        }
+    }
 
     fun finishAndCheck() {
         runCatching { CookieManager.getInstance().flush() }
@@ -259,6 +292,15 @@ fun PortalLoginSheet(
                         color = colors.amber,
                         modifier = Modifier.weight(1f)
                     )
+                    TextButton(
+                        onClick = {
+                            PortalCookieHelper.clearGoogleSessionCookies()
+                            showGoogleWarning = false
+                            webViewRef?.loadUrl(portal.loginUrl)
+                        }
+                    ) {
+                        Text("Switch Google", color = colors.amber)
+                    }
                     TextButton(onClick = { showPasteCookieDialog = true }) {
                         Text("Paste", color = colors.amber)
                     }
@@ -306,6 +348,15 @@ fun PortalLoginSheet(
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     progress = newProgress
+                                }
+
+                                override fun onShowFileChooser(
+                                    webView: WebView?,
+                                    filePathCallback: ValueCallback<Array<Uri>>?,
+                                    fileChooserParams: FileChooserParams?
+                                ): Boolean {
+                                    openFilePicker(filePathCallback)
+                                    return true
                                 }
 
                                 override fun onCreateWindow(
@@ -368,6 +419,15 @@ fun PortalLoginSheet(
                                             override fun onCloseWindow(window: WebView?) {
                                                 popupWebView = null
                                                 runCatching { window?.destroy() }
+                                            }
+
+                                            override fun onShowFileChooser(
+                                                webView: WebView?,
+                                                filePathCallback: ValueCallback<Array<Uri>>?,
+                                                fileChooserParams: FileChooserParams?
+                                            ): Boolean {
+                                                openFilePicker(filePathCallback)
+                                                return true
                                             }
                                         }
                                     }
@@ -439,7 +499,12 @@ fun PortalLoginSheet(
 
                                     val newStatus = PortalCookieHelper.checkPortalSession(portal, isCurrentlyConnected)
                                     sessionStatus = newStatus
-                                    if (newStatus == PortalSessionStatus.SIGNED_IN) {
+                                    val stillOnAuthPage = url?.let {
+                                        val lower = it.lowercase()
+                                        lower.contains("/login") || lower.contains("/nlogin") ||
+                                            lower.contains("/auth") || lower.contains("accounts.google.com")
+                                    } ?: true
+                                    if (newStatus == PortalSessionStatus.SIGNED_IN && !stillOnAuthPage) {
                                         onConnectionChanged(true)
                                         if (!isCustomBrowseMode && !didAutoClose) {
                                             didAutoClose = true
@@ -535,11 +600,10 @@ fun PortalLoginSheet(
                     leadingIcon = Icons.Outlined.CheckCircle,
                     onClick = {
                         runCatching { CookieManager.getInstance().flush() }
-                        val checked = PortalCookieHelper.checkPortalSession(portal, true)
-                        sessionStatus = checked
-                        val signedIn = checked == PortalSessionStatus.SIGNED_IN
-                        onConnectionChanged(signedIn)
-                        onDismiss(signedIn)
+                        // Trust explicit user confirmation even when portals rotate HttpOnly/subdomain cookie names
+                        sessionStatus = PortalSessionStatus.SIGNED_IN
+                        onConnectionChanged(true)
+                        onDismiss(true)
                     },
                     modifier = Modifier.weight(1f)
                 )

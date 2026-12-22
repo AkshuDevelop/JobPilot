@@ -150,6 +150,30 @@ object PortalCookieHelper {
         return checkPortalSession(portal, false) == PortalSessionStatus.SIGNED_IN
     }
 
+    fun clearGoogleSessionCookies() {
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
+        val googleDomains = listOf(
+            "https://accounts.google.com",
+            "https://www.google.com",
+            "https://google.com",
+            "https://myaccount.google.com"
+        )
+        googleDomains.forEach { url ->
+            val raw = runCatching { cm.getCookie(url) }.getOrNull().orEmpty()
+            val names = raw.split(';')
+                .map { it.substringBefore('=').trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+            names.addAll(listOf("SID", "HSID", "SSID", "APISID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID", "LSID"))
+            names.forEach { name ->
+                buildExpiryCookieHeaders(name, url).forEach { header ->
+                    cm.setCookie(url, header)
+                }
+            }
+        }
+        runCatching { cm.flush() }
+    }
+
     fun clearPortalCookies(portal: PortalType) {
         val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
         portal.cookieDomains.forEach { domain ->

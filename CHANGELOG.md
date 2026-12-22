@@ -2,6 +2,13 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.12.1] - 2026-12-22
+
+### Fixed
+- **Resume File Upload Inside Portal WebView:** Added `WebChromeClient.onShowFileChooser` + `ActivityResultContracts.OpenMultipleDocuments()` inside `PortalLoginSheet` (both main and popup WebViews) so users can attach/upload any PDF/DOCX resume directly on LinkedIn, Naukri, Internshala, Wellfound, Indeed, and Unstop.
+- **Google Account Switching:** Added `PortalCookieHelper.clearGoogleSessionCookies()` + a **Switch Google** button in `PortalLoginSheet` so users with multiple Google accounts are no longer silently logged into the default account.
+- **Login Confirmation & Re-Login:** Tapping **I'm signed in** now persists your confirmed login immediately even when portals rotate cookie names, auto-close waits until leaving `/login` pages, and **Re-login** opens the portal login flow directly to redo sign-in cleanly.
+
 ## [0.12.0] - 2026-12-22
 
 ### Fixed
