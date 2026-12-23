@@ -1,0 +1,18 @@
+[
+    {
+        "merged": "com.jobpilot.app-debug-78:/xml_backup_rules.xml.flat",
+        "source": "com.jobpilot.app-main-80:/xml/backup_rules.xml"
+    },
+    {
+        "merged": "com.jobpilot.app-debug-78:/xml_data_extraction_rules.xml.flat",
+        "source": "com.jobpilot.app-main-80:/xml/data_extraction_rules.xml"
+    },
+    {
+        "merged": "com.jobpilot.app-debug-78:/drawable_ic_launcher.xml.flat",
+        "source": "com.jobpilot.app-main-80:/drawable/ic_launcher.xml"
+    },
+    {
+        "merged": "com.jobpilot.app-debug-78:/drawable_splash_background.xml.flat",
+        "source": "com.jobpilot.app-main-80:/drawable/splash_background.xml"
+    }
+]

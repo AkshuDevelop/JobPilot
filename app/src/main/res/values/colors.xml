@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Primary = Obsidian Ink -->
+    <color name="ink_cta">#181817</color>
+    <color name="ink_cta_hover">#2C2B29</color>
+    <color name="ink_cta_text">#FAF8F4</color>
+
+    <!-- Secondary = Emerald Accent -->
+    <color name="accent_emerald">#15803D</color>
+    <color name="accent_emerald_tint">#E7F5EC</color>
+
+    <!-- Tertiary = Amber Accent -->
+    <color name="accent_amber">#A16207</color>
+    <color name="accent_amber_tint">#FEF3C7</color>
+
+    <!-- Surface variants -->
+    <color name="surface_canvas">#FBF9F5</color>
+    <color name="surface_card">#F3F1EC</color>
+    <color name="surface_tile">#EAE8E2</color>
+    <color name="surface_white">#FFFFFF</color>
+
+    <!-- Text colors -->
+    <color name="text_primary">#181817</color>
+    <color name="text_secondary">#5E5C56</color>
+    <color name="text_muted">#84817A</color>
+
+    <!-- Error -->
+    <color name="error">#DC2626</color>
+    <color name="error_container">#FEF2F2</color>
+
+    <!-- Outline / Borders -->
+    <color name="border_hairline">#10181817</color>
+    <color name="border_strong">#21181817</color>
+
+    <!-- White -->
+    <color name="white">#FFFFFFFF</color>
+</resources>

@@ -1,0 +1,114 @@
+<resources>
+    <string name="app_name">JobPilot</string>
+    <string name="app_name_short">JobPilot</string>
+
+    <!-- Home -->
+    <string name="home_tab">Home</string>
+    <string name="applications_tab">Applications</string>
+    <string name="referrals_tab">Referrals</string>
+    <string name="profile_tab">Profile</string>
+
+    <!-- Search -->
+    <string name="search_hint">Search roles, companies, keywords…</string>
+    <string name="chat_hint">Message JobPilot</string>
+    <string name="scan_now">Scan Now</string>
+
+    <!-- Job Card -->
+    <string name="auto_apply">Auto Apply</string>
+    <string name="open_link">Open Link</string>
+    <string name="ask_referral">Ask Referral</string>
+    <string name="referred">Referred</string>
+
+    <!-- Applications -->
+    <string name="ready_to_send">Ready to send</string>
+    <string name="in_progress">In progress</string>
+    <string name="sent">Sent</string>
+    <string name="prefilled_form_ready">Pre-filled form ready</string>
+    <string name="open_form">Open Form</string>
+    <string name="send">Send</string>
+    <string name="gemini_filling">Gemini filling form…</string>
+    <string name="delivered">Delivered</string>
+    <string name="pending">Pending</string>
+    <string name="failed">Failed</string>
+
+    <!-- Referrals -->
+    <string name="referral_ready_to_send">Ready to send</string>
+    <string name="referral_in_progress">In progress</string>
+    <string name="referral_sent">Sent</string>
+    <string name="send_referral">Send</string>
+    <string name="edit_referral">Edit</string>
+    <string name="view_thread">View Thread</string>
+    <string name="drafting_email">Drafting referral email…</string>
+
+    <!-- Profile -->
+    <string name="jobs_discovered">Jobs Discovered</string>
+    <string name="applications_sent">Applications Sent</string>
+    <string name="referrals_asked">Referrals Asked</string>
+    <string name="active_days">Active Days</string>
+    <string name="byo_api_keys">BYO API Keys</string>
+    <string name="master_resume">Master Resume</string>
+    <string name="gmail_oauth">Gmail OAuth</string>
+    <string name="appearance">Appearance</string>
+    <string name="light">Light</string>
+    <string name="dark">Dark</string>
+    <string name="system">System</string>
+    <string name="preferences">Preferences</string>
+    <string name="min_stipend">Minimum Stipend</string>
+    <string name="remote_only">Remote Only</string>
+    <string name="delhi_ncr_wfo">Delhi NCR WFO</string>
+
+    <!-- Sheets -->
+    <string name="smart_apply">Smart Apply</string>
+    <string name="auto_fill_ai">Auto-Fill with AI</string>
+    <string name="submit_application">Submit Application</string>
+    <string name="detecting_fields">Detecting form fields…</string>
+    <string name="fields_detected">fields detected — ready to auto-fill</string>
+    <string name="could_not_detect">Could not detect fields — try manual fill</string>
+
+    <string name="tailored_resume">Tailored Resume</string>
+    <string name="ats_score">ATS</string>
+    <string name="keywords_matched">Matched</string>
+    <string name="keywords_gaps">Gaps</string>
+    <string name="change_log">Change Log</string>
+    <string name="jd_red_flags">JD Red Flags</string>
+    <string name="view_full_pdf">View Full PDF</string>
+    <string name="download_pdf">Download PDF</string>
+
+    <string name="referral_email">Referral Email</string>
+    <string name="subject">Subject</string>
+    <string name="email_body">Email Body</string>
+    <string name="save_draft">Save Draft</string>
+    <string name="send_via_gmail">Send via Gmail</string>
+    <string name="sending">Sending via Gmail API…</string>
+    <string name="sent_success">Referral sent successfully!</string>
+    <string name="send_failed">Failed to send. Check connection and try again.</string>
+
+    <string name="api_keys">BYO API Keys</string>
+    <string name="gemini_key">Gemini API Key</string>
+    <string name="serper_key">Serper API Key</string>
+    <string name="for_ai_form_filling">For AI form filling &amp; resume tailoring</string>
+    <string name="for_job_search">For live job search &amp; keyword benchmarking</string>
+    <string name="validate_key">Validate Key</string>
+    <string name="keys_encrypted">Keys are encrypted with Android Keystore + EncryptedSharedPreferences. Never sent to our servers.</string>
+    <string name="save_keys">Save Keys</string>
+
+    <string name="gmail_oauth_title">Gmail OAuth</string>
+    <string name="connect_gmail">Connect Gmail</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="not_connected">Not Connected</string>
+    <string name="connected">Connected</string>
+    <string name="connecting">Connecting…</string>
+    <string name="connection_error">Connection Error</string>
+    <string name="access_revoked">Access Revoked</string>
+    <string name="send_referral_emails">Send Referral Emails</string>
+    <string name="gmail_send_scope">JobPilot will send referral requests on your behalf using the Gmail API</string>
+    <string name="minimal_permission">Minimal permission — only allows sending emails, no read access to your inbox</string>
+    <string name="secure_tokens">Secure Token Storage</string>
+    <string name="tokens_encrypted">OAuth tokens encrypted with Android Keystore. Revocable anytime from Google Account settings</string>
+
+    <!-- Status -->
+    <string name="discovered">Discovered</string>
+    <string name="applying">Applying…</string>
+    <string name="applied">Applied</string>
+    <string name="referral_pending">Referral Pending</string>
+    </resources>
