@@ -24,6 +24,7 @@ import com.jobpilot.app.data.model.ScanSummary
 import com.jobpilot.app.data.network.FeedScanner
 import com.jobpilot.app.data.network.JdPageFetcher
 import com.jobpilot.app.data.network.JobUrlFilter
+import com.jobpilot.app.automation.EmailRecipientValidator
 import com.jobpilot.app.data.network.ManualPostParser
 import com.jobpilot.app.data.network.SerperClient
 import com.jobpilot.app.data.prefs.AppPreferences
@@ -176,7 +177,9 @@ class JobPilotRepository(
                 val cleanSource = item.source.trim().ifBlank { "Web" }
                 val cleanUrl = item.url.trim()
                 val cleanDesc = item.description.trim()
-                val cleanEmail = item.contactEmail.trim()
+                // Leave blank instead of falling back to a job-board / generic role mailbox.
+                val cleanEmail = if (EmailRecipientValidator.isBlocked(item.contactEmail.trim())) ""
+                    else item.contactEmail.trim()
 
                 val compensation = JobValidityChecker.parseCompensation(
                     "${item.compensationLabel} ${item.description}"
@@ -320,8 +323,27 @@ class JobPilotRepository(
         purged
     }
 
+    /**
+     * Startup purge: blank cached job-board / generic role contact emails already stored in Room
+     * (e.g. complaints@internshala.com, support@naukri.com) so they never surface as a referrer.
+     * Leaves the address blank instead of falling back to the portal email.
+     */
+    suspend fun purgeJobBoardEmails(): Int = withContext(Dispatchers.IO) {
+        val allJobs = jobDao.getAllJobs()
+        var purged = 0
+        for (job in allJobs) {
+            val email = job.contactEmail.trim()
+            if (email.isNotBlank() && EmailRecipientValidator.isBlocked(email)) {
+                jobDao.update(job.copy(contactEmail = "", updatedAt = System.currentTimeMillis()))
+                purged++
+            }
+        }
+        purged
+    }
+
     suspend fun scanAllSources(): ScanSummary = withContext(Dispatchers.IO) {
         runCatching { purgeInvalidSearchJobs() }
+        runCatching { purgeJobBoardEmails() }
 
         val currentSettings = preferences.getSettingsSnapshot()
         val targetRoles = parseRoles(currentSettings.targetRoles)
@@ -495,7 +517,8 @@ class JobPilotRepository(
             hasRedFlags = validity.redFlags.isNotEmpty(),
             redFlagsJson = json.encodeToString(validity.redFlags),
             validityStatus = validity.status,
-            contactEmail = parsed.contactEmail,
+            contactEmail = if (EmailRecipientValidator.isBlocked(parsed.contactEmail.trim())) ""
+                else parsed.contactEmail.trim(),
             contactName = parsed.contactName,
             createdAt = now,
             updatedAt = now

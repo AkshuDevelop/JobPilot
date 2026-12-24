@@ -152,7 +152,7 @@ fun ApiKeysSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -278,8 +278,8 @@ fun ApiKeysSheet(
             }
 
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 displayedModels.take(18).forEach { model ->
                     val active = activeModel == model.id
@@ -439,7 +439,7 @@ fun PastePostSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -556,7 +556,7 @@ fun FilterSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -588,12 +588,12 @@ fun FilterSheet(
             }
 
             // Sort
-            ArchitecturalCard(contentPadding = 16.dp) {
+            ArchitecturalCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
                 SectionHeaderLabel("Sort By")
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     sorts.forEach { option ->
                         val active = sortBy == option
@@ -608,7 +608,7 @@ fun FilterSheet(
             }
 
             // Location
-            ArchitecturalCard(contentPadding = 16.dp) {
+            ArchitecturalCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
                 SectionHeaderLabel("Location")
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
@@ -620,8 +620,8 @@ fun FilterSheet(
                 )
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     quickCountries.forEach { option ->
                         val active = country.equals(option, ignoreCase = true)
@@ -642,8 +642,8 @@ fun FilterSheet(
                 )
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     quickCities.forEach { city ->
                         val active = locationsInput.contains(city, ignoreCase = true)
@@ -705,12 +705,12 @@ fun FilterSheet(
             }
 
             // Job Type & Seniority (separate multi-select!)
-            ArchitecturalCard(contentPadding = 16.dp) {
+            ArchitecturalCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
                 SectionHeaderLabel("Job Type (multi-select)")
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterCatalog.JOB_TYPES.forEach { option ->
                         val active = option in selectedJobTypes
@@ -728,8 +728,8 @@ fun FilterSheet(
                 SectionHeaderLabel("Seniority (multi-select)")
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterCatalog.SENIORITY_LEVELS.forEach { option ->
                         val active = option in selectedSeniorities
@@ -746,7 +746,7 @@ fun FilterSheet(
             }
 
             // Compensation (Paid / Unpaid + Stipend floor)
-            ArchitecturalCard(contentPadding = 16.dp) {
+            ArchitecturalCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
                 SectionHeaderLabel("Compensation")
                 Spacer(Modifier.height(6.dp))
                 Row(
@@ -804,7 +804,7 @@ fun FilterSheet(
             }
 
             // Domains (searchable + custom)
-            ArchitecturalCard(contentPadding = 16.dp) {
+            ArchitecturalCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
                 SectionHeaderLabel("Domains")
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
@@ -820,8 +820,8 @@ fun FilterSheet(
                     Text("Tech & Design", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
                     Spacer(Modifier.height(4.dp))
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         filteredTechDomains.forEach { option ->
                             val active = option in selectedDomains
@@ -841,8 +841,8 @@ fun FilterSheet(
                     Text("Business & Creative", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
                     Spacer(Modifier.height(4.dp))
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         filteredBusinessDomains.forEach { option ->
                             val active = option in selectedDomains
@@ -862,8 +862,8 @@ fun FilterSheet(
                     Text("Custom", style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
                     Spacer(Modifier.height(4.dp))
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         customDomains.forEach { option ->
                             val active = option in selectedDomains
@@ -905,12 +905,12 @@ fun FilterSheet(
             }
 
             // Honest Sources
-            ArchitecturalCard(contentPadding = 16.dp) {
+            ArchitecturalCard(modifier = Modifier.fillMaxWidth(), contentPadding = 16.dp) {
                 SectionHeaderLabel("Sources")
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterCatalog.ALL_SOURCES.forEach { src ->
                         val active = src.id in enabledSources

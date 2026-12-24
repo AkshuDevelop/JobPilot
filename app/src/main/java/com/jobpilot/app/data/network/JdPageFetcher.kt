@@ -1,5 +1,6 @@
 package com.jobpilot.app.data.network
 
+import com.jobpilot.app.automation.EmailRecipientValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -75,7 +76,8 @@ class JdPageFetcher(
                 INVALID_EMAIL_SUFFIXES.any { email.endsWith(it) } ||
                     email.contains("example.com") ||
                     email.contains("sentry.io") ||
-                    email.contains("wixpress.com")
+                    email.contains("wixpress.com") ||
+                    EmailRecipientValidator.isBlocked(email)
             }
             .distinct()
             .take(5)

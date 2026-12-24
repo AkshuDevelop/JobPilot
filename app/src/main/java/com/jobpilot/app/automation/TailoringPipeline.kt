@@ -1,5 +1,6 @@
 package com.jobpilot.app.automation
 
+import com.jobpilot.app.automation.EmailRecipientValidator
 import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.db.ReferralEntity
@@ -162,7 +163,7 @@ class TailoringPipeline(
 
         // HARD EMAIL-PROVENANCE GUARD: never trust an AI-invented email address!
         val candidateAiEmail = eval.emailTo.trim()
-        val verifiedEmailTo = when {
+        val rawVerifiedEmail = when {
             job.contactEmail.isNotBlank() -> job.contactEmail.trim()
             candidateAiEmail.isNotBlank() && (
                 job.description.contains(candidateAiEmail, ignoreCase = true) ||
@@ -170,6 +171,9 @@ class TailoringPipeline(
                 ) -> candidateAiEmail
             else -> ""
         }
+        // Never trust / propagate a job-board or generic role mailbox as the recipient.
+        val verifiedEmailTo = if (EmailRecipientValidator.isBlocked(rawVerifiedEmail)) ""
+            else rawVerifiedEmail
 
         // 4. Persist updated JobEntity
         val updatedJob = job.copy(

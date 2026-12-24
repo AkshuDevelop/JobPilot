@@ -34,11 +34,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -49,12 +53,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import com.jobpilot.app.ui.theme.JobPilotTheme
 
 @Composable
 fun ArchitecturalCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 24.dp,
+    cornerRadius: Dp = 16.dp,
     containerColor: Color? = null,
     borderColor: Color? = null,
     contentPadding: Dp = 18.dp,
@@ -421,6 +429,101 @@ fun SwipeToDeleteCard(
         },
         content = { content() }
     )
+}
+
+/**
+ * Reusable swipe-to-delete container used identically across Home, Applications and Referrals.
+ * Renders a horizontal red gradient (#D9383A -> #9E1B1E) with a white trash icon and "Delete"
+ * label, emits a haptic tick on confirmed swipe, and optionally shows an Undo snackbar.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeToDeleteContainer(
+    snackbarHostState: SnackbarHostState? = null,
+    onDelete: () -> Unit,
+    onUndo: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val shape = RoundedCornerShape(24.dp)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart) {
+                vibrate(context)
+                onDelete()
+                snackbarHostState?.let { host ->
+                    scope.launch {
+                        val result = host.showSnackbar(
+                            message = "Deleted",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Long
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            onUndo?.invoke()
+                        }
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        },
+        positionalThreshold = { totalDistance -> totalDistance * 0.62f }
+    )
+
+    val deleteBrush = Brush.horizontalGradient(
+        colors = listOf(Color(0xFFD9383A), Color(0xFF9E1B1E))
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            val isRevealed = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(shape)
+                    .background(deleteBrush)
+                    .padding(horizontal = 22.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isRevealed) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            text = "Delete",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        },
+        content = { content() }
+    )
+}
+
+private fun vibrate(context: Context) {
+    try {
+        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
+        vibrator.vibrate(40L)
+    } catch (_: Exception) {
+        // Haptics are best-effort.
+    }
 }
 
 @Composable

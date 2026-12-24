@@ -79,22 +79,26 @@ class ReferralFinder(
         val knownEmail = jobContactEmail.trim()
         val knownName = jobContactName.trim()
         if (knownEmail.isNotBlank() || knownName.isNotBlank()) {
-            collected.add(
-                ReferralCandidate(
-                    name = knownName.ifBlank { knownEmail.substringBefore('@').replace('.', ' ') },
-                    title = "Job Posting Contact",
-                    company = cleanCompany,
-                    linkedInUrl = "",
-                    email = knownEmail,
-                    source = "Job Post",
-                    snippet = "Listed directly on this job posting."
+            // Never seed a referral with a job-board / generic role mailbox; leave blank instead.
+            val safeKnownEmail = if (EmailRecipientValidator.isBlocked(knownEmail)) "" else knownEmail
+            if (safeKnownEmail.isNotBlank() || knownName.isNotBlank()) {
+                collected.add(
+                    ReferralCandidate(
+                        name = knownName.ifBlank { safeKnownEmail.substringBefore('@').replace('.', ' ') },
+                        title = "Job Posting Contact",
+                        company = cleanCompany,
+                        linkedInUrl = "",
+                        email = safeKnownEmail,
+                        source = "Job Post",
+                        snippet = "Listed directly on this job posting."
+                    )
                 )
-            )
-            sourcesUsed.add("Job Post Contact")
+                sourcesUsed.add("Job Post Contact")
+            }
         }
 
         if (jobDescription.isNotBlank()) {
-            extractEmailsFromJd(jobDescription)
+            EmailRecipientValidator.filterClearEmails(extractEmailsFromJd(jobDescription))
                 .filterNot { it.equals(knownEmail, ignoreCase = true) }
                 .take(3)
                 .forEach { jdEmail ->
@@ -206,7 +210,13 @@ class ReferralFinder(
         }
 
         val ranked = deduped
-            .filter { it.email.isBlank() || !isGenericNonHumanEmail(it.email) || it.source == "Job Post" }
+            .filter { candidate ->
+                val email = candidate.email
+                if (email.isBlank()) true
+                // Always drop job-board / generic role mailboxes, even when listed on a job post.
+                else if (EmailRecipientValidator.isBlocked(email)) false
+                else !isGenericNonHumanEmail(email) || candidate.source == "Job Post"
+            }
             .sortedBy { rankCandidate(it, cleanRole) }
 
         ReferralSearchResult(
@@ -233,13 +243,14 @@ class ReferralFinder(
     }
 
     /**
-     * Ranks referral candidates by likelihood of referring/hiring for [roleHint]:
-     * 0: Job post contact with direct email
-     * 1: Hiring Manager / Tech Recruiter / Talent Acquisition
-     * 2: Engineering Manager / Tech Lead
-     * 3: Senior Engineer / matching stack engineer
-     * 4: Founder / Co-founder / CTO
-     * 5: Other
+     * Ranks referral candidates by likelihood of referring/hiring for [roleHint]. Lower = better.
+     *
+     * HR-first prioritisation:
+     *   0: Talent Acquisition / Campus / University Recruiter / HR / People Ops / Hiring Manager
+     *   1: Peer SWE / Android / developer (most likely to refer a peer)
+     *   2: VIPS / GGSIPU alumni signal (when visible in title/snippet)
+     *  25: Demoted executives (CEO / Founder / CTO / VP / Director) unless headcount &lt; 25
+     *  10: Other
      */
     private fun rankCandidate(candidate: ReferralCandidate, roleHint: String): Int {
         val hasPersonalEmail = candidate.email.isNotBlank() && !isGenericNonHumanEmail(candidate.email)
@@ -251,21 +262,7 @@ class ReferralFinder(
             else -> 40
         }
         val title = "${candidate.title} ${candidate.snippet}".lowercase(Locale.US)
-        val roleBonus = when {
-            title.contains("hiring manager") ||
-                title.contains("tech recruiter") ||
-                title.contains("technical recruiter") ||
-                title.contains("talent acquisition") ||
-                title.contains("recruiter") -> 0
-            title.contains("engineering manager") ||
-                title.contains("tech lead") ||
-                title.contains("staff engineer") ||
-                title.contains("principal") -> 3
-            title.contains("senior") && (title.contains("engineer") || title.contains("developer")) -> 5
-            roleHint.isNotBlank() && roleHint.lowercase(Locale.US).split(" ").any { w -> w.length >= 3 && title.contains(w) } -> 6
-            title.contains("founder") || title.contains("cto") || title.contains("vp engineering") -> 7
-            else -> 9
-        }
+        val roleBonus = roleBonusFor(candidate.title, candidate.snippet)
         return sourceRank + roleBonus
     }
 
@@ -504,6 +501,84 @@ class ReferralFinder(
             if (!clean.contains('@')) return true
             val prefix = clean.substringBefore('@')
             return prefix in GENERIC_EMAIL_PREFIXES
+        }
+
+        /**
+         * HR-first role bonus (lower = better). Public & pure so it can be unit-tested directly.
+         */
+        fun roleBonusFor(title: String, snippet: String): Int {
+            val t = "${title} ${snippet}".lowercase(Locale.US)
+            return when {
+                // Executives are demoted unless headcount < 25 (headcount unknown here, so demote).
+                t.contains("chief executive") ||
+                    t.startsWith("ceo ") || t.equals("ceo") || t.contains(" ceo ") ||
+                    t.startsWith("founder ") || t.equals("founder") || t.contains(" founder ") ||
+                    t.startsWith("co-founder ") || t.equals("co-founder") || t.contains(" co-founder ") ||
+                    t.startsWith("cto ") || t.equals("cto") || t.contains(" cto ") ||
+                    t.contains("chief technology") ||
+                    t.startsWith("vp ") || t.contains(" vp ") ||
+                    t.contains("vice president") ||
+                    t.startsWith("director ") || t.contains(" director ") -> 25
+                t.contains("talent acquisition") ||
+                    t.contains("campus recruiter") ||
+                    t.contains("university recruiter") ||
+                    t.contains("people ops") ||
+                    t.contains("people operations") ||
+                    t.contains("hr manager") ||
+                    t.contains("human resources") ||
+                    t.contains("hiring manager") ||
+                    t.contains("technical recruiter") ||
+                    t.contains("tech recruiter") ||
+                    t.contains("recruiter") -> 0
+                t.contains("software engineer") ||
+                    t.contains("android developer") ||
+                    t.contains("swe") ||
+                    t.contains("developer") ||
+                    t.contains("engineer") -> 1
+                t.contains("vips") || t.contains("ggsipu") -> 2
+                else -> 10
+            }
+        }
+
+        /**
+         * Source rank component (lower = better). Public & pure so it can be unit-tested directly.
+         */
+        fun sourceRankFor(source: String, email: String): Int {
+            val hasPersonalEmail = email.isNotBlank() && !isGenericNonHumanEmail(email)
+            return when {
+                source == "Job Post" && email.isNotBlank() -> 0
+                source == "Apollo.io" && hasPersonalEmail -> 10
+                source == "Hunter.io" && hasPersonalEmail -> 15
+                hasPersonalEmail -> 20
+                else -> 40
+            }
+        }
+
+        /**
+         * Builds a `first.last@domain` pattern-guess email, explicitly labelled "Pattern (unverified)".
+         * Used only as a last-resort fallback when no verified address exists; never presented as verified.
+         */
+        fun patternFallbackEmail(firstName: String, lastName: String, domain: String): String? {
+            val first = firstName.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+            val last = lastName.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+            val cleanDomain = domain.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9.-]"), "")
+            return if (first.isNotBlank() && last.isNotBlank() && cleanDomain.isNotBlank()) {
+                "$first.$last@$cleanDomain"
+            } else null
+        }
+
+        /**
+         * Best-effort domain resolution proxy for MX-availability. Returns true when the domain
+         * resolves to at least one address (a weak signal that the domain can receive mail).
+         * True MX lookup requires a DNS library; this keeps the dependency footprint zero.
+         */
+        fun domainResolves(domain: String): Boolean {
+            val clean = domain.trim().lowercase(Locale.US)
+            return if (clean.isNotBlank() && clean.contains('.')) {
+                runCatching {
+                    java.net.InetAddress.getAllByName(clean).isNotEmpty()
+                }.getOrDefault(false)
+            } else false
         }
 
         /**

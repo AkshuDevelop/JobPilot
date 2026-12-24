@@ -79,7 +79,7 @@ import com.jobpilot.app.ui.components.MatchScorePill
 import com.jobpilot.app.ui.components.RedFlagPill
 import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
-import com.jobpilot.app.ui.components.SwipeToDeleteCard
+import com.jobpilot.app.ui.components.SwipeToDeleteContainer
 import com.jobpilot.app.ui.components.ValidityPill
 import com.jobpilot.app.ui.sheets.JobFilterState
 import com.jobpilot.app.ui.theme.JobPilotTheme
@@ -443,7 +443,7 @@ fun HomeScreen(
                     items = filteredJobs,
                     key = { it.job.id }
                 ) { item ->
-                    SwipeToDeleteCard(
+                    SwipeToDeleteContainer(
                         onDelete = { onDeleteJob(item) }
                     ) {
                         JobDiscoveryCard(

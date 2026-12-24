@@ -62,4 +62,25 @@ class EmailRecipientValidatorTest {
         assertTrue(EmailRecipientValidator.isBlocked("user@"))
         assertTrue(EmailRecipientValidator.isBlocked(""))
     }
+
+    @Test
+    fun filterClearEmails_dropsJobBoardAndGenericButKeepsRealEmails() {
+        val emails = listOf(
+            "complaints@internshala.com",  // job-board domain -> blocked
+            "support@naukri.com",          // job-board domain -> blocked
+            "noreply@linkedin.com",        // job-board domain + generic prefix -> blocked
+            "hr@acmetech.io",              // clear
+            "info@acmetech.io",            // demoted (kept)
+            "talent.acquisition@razorpay.com",  // clear
+            ""                             // blank -> dropped
+        )
+        val kept = EmailRecipientValidator.filterClearEmails(emails)
+        assertEquals(3, kept.size)
+        assertTrue(kept.contains("hr@acmetech.io"))
+        assertTrue(kept.contains("info@acmetech.io"))
+        assertTrue(kept.contains("talent.acquisition@razorpay.com"))
+        assertFalse(kept.any { it.contains("internshala", ignoreCase = true) })
+        assertFalse(kept.any { it.contains("naukri", ignoreCase = true) })
+        assertFalse(kept.any { it.contains("linkedin", ignoreCase = true) })
+    }
 }

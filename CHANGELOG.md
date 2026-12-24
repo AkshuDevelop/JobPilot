@@ -2,6 +2,17 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.15.0] - 2026-12-24
+
+### Added
+- **Email leak fix end-to-end**: `EmailRecipientValidator` now enforced at every layer — `JdPageFetcher` (blocks job-board/generic emails before DB insert), `ReferralFinder` (known/JD/Apollo/Hunter emails filtered), `JobPilotRepository` (DB insert + manual post leave blocked emails blank; startup purge `purgeJobBoardEmails()` clears cached board/support emails), `TailoringPipeline` (recipient blocked → blank), `GmailSender` (pre-send block). Leaves blank instead of falling back to a portal email.
+- **HR-first referral targeting**: `ReferralFinder` ranking prioritizes Talent Acquisition / Campus / HR / People Ops / Hiring Manager, then peer SWE/Android, then VIPS/GGSIPU alumni, and demotes CEO/Founder/CTO/VP/Director. Adds `patternFallbackEmail()` ("Pattern (unverified)") and `domainResolves()` MX-proxy helpers.
+- **Uniform Filters UI**: All cards use `fillMaxWidth()`, `RoundedCornerShape(16.dp)`, `16.dp` padding, `16.dp` screen gutters, `12.dp` vertical gap; filter chips use `8.dp` spacing.
+- **Reusable `SwipeToDeleteContainer`**: Red gradient (#D9383A→#9E1B1E), white trash icon + "Delete" label, haptic tick, optional Undo snackbar; wired into Home and Applications (swipe + restore-last undo preserved).
+
+### Fixed
+- Stipend parser prefix backtracking (e.g. `₹30k` no longer collapses to ₹3).
+
 ## [0.14.0] - 2026-12-24
 
 ### Added

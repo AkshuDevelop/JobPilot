@@ -50,7 +50,7 @@ import com.jobpilot.app.ui.components.EmptyStateCard
 import com.jobpilot.app.ui.components.MatchScorePill
 import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
-import com.jobpilot.app.ui.components.SwipeToDeleteCard
+import com.jobpilot.app.ui.components.SwipeToDeleteContainer
 import com.jobpilot.app.ui.theme.JobPilotTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -196,7 +196,7 @@ fun ApplicationsScreen(
                 items = visibleItems,
                 key = { it.application?.id ?: it.job.id }
             ) { item ->
-                SwipeToDeleteCard(
+                SwipeToDeleteContainer(
                     onDelete = { onDeleteApplication(item) }
                 ) {
                     ApplicationCard(

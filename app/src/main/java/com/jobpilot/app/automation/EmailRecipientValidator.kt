@@ -67,4 +67,8 @@ object EmailRecipientValidator {
 
     /** True when the address is a generic inbox that should be deprioritized. */
     fun isDemoted(email: String): Boolean = classify(email) == Classification.DEMOTED
+
+    /** Returns only addresses that are not BLOCKED (keeps CLEAR and DEMOTED), de-duplicated. */
+    fun filterClearEmails(emails: Iterable<String>): List<String> =
+        emails.filter { !isBlocked(it) }.distinct().toList()
 }
