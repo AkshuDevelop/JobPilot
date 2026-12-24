@@ -85,4 +85,41 @@ class GeoSeniorityGateTest {
         )
         assertTrue(accepted.passed)
     }
+
+    @Test
+    fun delhiUser_rejectsNonRemoteChennaiJob() {
+        // Non-remote Chennai job must be hard-rejected when the user's preferred city is Delhi
+        // (even though Chennai is a valid Indian city — it is outside the selected cluster).
+        val chennaiJob = JobValidityChecker.passesDeterministicGate(
+            title = "Android Developer",
+            location = "Chennai, Tamil Nadu",
+            description = "Build mobile apps with Kotlin and Jetpack Compose.",
+            userCountry = "India",
+            preferredLocations = listOf("Delhi"),
+            includeRemote = true,
+            selectedSeniorities = emptySet(),
+            selectedJobTypes = emptySet()
+        )
+        assertFalse(
+            "Expected non-remote Chennai job to fail Delhi city gate, got passed=${chennaiJob.passed}",
+            chennaiJob.passed
+        )
+    }
+
+    @Test
+    fun delhiUser_expandNearbyIncludesNcrCities() {
+        // With Expand Nearby Cities ON, Gurgaon/Noida count as matching Delhi.
+        val gurgaonJob = JobValidityChecker.passesDeterministicGate(
+            title = "Android Developer",
+            location = "Gurgaon, Haryana",
+            description = "Kotlin Android role.",
+            userCountry = "India",
+            preferredLocations = listOf("Delhi"),
+            includeRemote = true,
+            expandNearby = true,
+            selectedSeniorities = emptySet(),
+            selectedJobTypes = emptySet()
+        )
+        assertTrue("Gurgaon should match Delhi + nearby cluster", gurgaonJob.passed)
+    }
 }

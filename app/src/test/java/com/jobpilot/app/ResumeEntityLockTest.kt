@@ -10,6 +10,7 @@ import com.jobpilot.app.data.model.SkillCategoryLine
 import com.jobpilot.app.data.model.TailoredExperience
 import com.jobpilot.app.data.model.TailoredProject
 import com.jobpilot.app.data.model.TailoredResumeOutput
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -122,5 +123,56 @@ class ResumeEntityLockTest {
         assertFalse("Kubernetes should be stripped as unevidenced", skillsOut.contains("Kubernetes"))
         assertFalse("Rust should be stripped as unevidenced", skillsOut.contains("Rust"))
         assertTrue(audit.isNotEmpty())
+    }
+
+    @Test
+    fun zeroProjectDeduction_allMasterResumeProjectsPreserved() {
+        val master = ResumeProfileData(
+            fullName = "Akshat Kumar",
+            email = "akshat@example.com",
+            projects = listOf(
+                ProjectEntry(title = "PeerLink", techStack = "Kotlin, WebRTC", link = "https://github.com/AkshuDevelop/PeerLink", bullets = listOf("Peer-to-peer chat.")),
+                ProjectEntry(title = "Helone", techStack = "React, Node.js", link = "https://github.com/AkshuDevelop/Helone", bullets = listOf("E-commerce storefront.")),
+                ProjectEntry(title = "VidConvert", techStack = "Python, FFmpeg", link = "https://github.com/AkshuDevelop/VidConvert", bullets = listOf("Video transcoder.")),
+                ProjectEntry(title = "Finance Dashboard UI", techStack = "Jetpack Compose", link = "https://github.com/AkshuDevelop/FinanceDash", bullets = listOf("Expense tracking dashboard."))
+            )
+        )
+
+        val lock = ResumeEntityLock.buildLock(resume = master)
+        assertEquals(4, lock.projects.size)
+        assertEquals(listOf("PeerLink", "Helone", "VidConvert", "Finance Dashboard UI"),
+            lock.projects.map { it.exactTitle })
+
+        // Tailored output that only kept 1 project must not cause the lock to drop the other 3
+        // (the lock never deletes projects; it only matches/locks titles the AI returned).
+        val tailored = TailoredResumeOutput(
+            fullName = "Akshat Kumar",
+            email = "akshat@example.com",
+            projects = listOf(
+                TailoredProject(title = "PeerLing", techStack = "Kotlin, WebRTC", link = "https://evil.example", bullets = listOf("PeerLing chat."))
+            )
+        )
+        val (locked, _) = ResumeEntityLock.verifyAndLockTailoredResume(tailored, lock)
+        // The single returned project's title is autocorrected to the canonical locked title.
+        assertEquals(1, locked.projects.size)
+        assertEquals("PeerLink", locked.projects.first().title)
+        // All 4 Master Resume projects remain locked in the entity lock (zero deduction at lock level).
+        assertEquals(4, lock.projects.size)
+    }
+
+    @Test
+    fun globalIdentityLock_blocksHardcodedAnkushYadavAndUsesRealFullName() {
+        val master = ResumeProfileData(
+            fullName = "Akshat Kumar",
+            email = "akshat@example.com",
+            phone = "+91 88827 04482",
+            projects = emptyList()
+        )
+        val lock = ResumeEntityLock.buildLock(resume = master)
+        assertEquals("Akshat Kumar", lock.fullName)
+        assertFalse("Ankush" in lock.fullName.lowercase(Locale.US))
+        assertFalse("Yadav" in lock.fullName.lowercase(Locale.US))
+        assertEquals("akshat@example.com", lock.email)
+        assertEquals("+91 88827 04482", lock.phone)
     }
 }

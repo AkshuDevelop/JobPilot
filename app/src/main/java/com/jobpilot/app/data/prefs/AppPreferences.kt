@@ -41,6 +41,10 @@ data class UserSettings(
     val connectedPortals: Set<String> = emptySet(),
     val selectedJobTypes: Set<String> = emptySet(),
     val selectedSeniorities: Set<String> = emptySet(),
+    /** When ON (default), unpaid / "performance based only" roles are hidden before AI scoring. */
+    val paidOnly: Boolean = true,
+    /** Minimum monthly stipend/salary floor in INR (0 = no floor). */
+    val minStipendMonthlyInr: Int = 0,
     val dailyEmailCap: Int = DEFAULT_DAILY_EMAIL_CAP,
     val emailsSentToday: Int = 0,
     val lastEmailResetDay: String = currentDayString(),
@@ -117,6 +121,8 @@ class AppPreferences(private val context: Context) {
                 connectedPortals = prefs[KEY_CONNECTED_PORTALS] ?: emptySet(),
                 selectedJobTypes = prefs[KEY_SELECTED_JOB_TYPES] ?: emptySet(),
                 selectedSeniorities = prefs[KEY_SELECTED_SENIORITIES] ?: emptySet(),
+                paidOnly = prefs[KEY_PAID_ONLY] ?: true,
+                minStipendMonthlyInr = (prefs[KEY_MIN_STIPEND] ?: 0).coerceAtLeast(0),
                 dailyEmailCap = (prefs[KEY_DAILY_EMAIL_CAP] ?: UserSettings.DEFAULT_DAILY_EMAIL_CAP).coerceIn(1, 200),
                 emailsSentToday = sentToday.coerceAtLeast(0),
                 lastEmailResetDay = today,
@@ -200,6 +206,14 @@ class AppPreferences(private val context: Context) {
         dataStore.edit { it[KEY_SELECTED_SENIORITIES] = seniorities }
     }
 
+    suspend fun setPaidOnly(enabled: Boolean) {
+        dataStore.edit { it[KEY_PAID_ONLY] = enabled }
+    }
+
+    suspend fun setMinStipendMonthlyInr(inr: Int) {
+        dataStore.edit { it[KEY_MIN_STIPEND] = inr.coerceAtLeast(0) }
+    }
+
     suspend fun setDailyEmailCap(cap: Int) {
         dataStore.edit { it[KEY_DAILY_EMAIL_CAP] = cap.coerceIn(1, 200) }
     }
@@ -263,6 +277,8 @@ class AppPreferences(private val context: Context) {
         private val KEY_CONNECTED_PORTALS = stringSetPreferencesKey("connected_portals")
         private val KEY_SELECTED_JOB_TYPES = stringSetPreferencesKey("selected_job_types")
         private val KEY_SELECTED_SENIORITIES = stringSetPreferencesKey("selected_seniorities")
+        private val KEY_PAID_ONLY = booleanPreferencesKey("paid_only")
+        private val KEY_MIN_STIPEND = intPreferencesKey("min_stipend_monthly_inr")
         private val KEY_DAILY_EMAIL_CAP = intPreferencesKey("daily_email_cap")
         private val KEY_EMAILS_SENT_TODAY = intPreferencesKey("emails_sent_today")
         private val KEY_LAST_EMAIL_RESET_DAY = stringPreferencesKey("last_email_reset_day")

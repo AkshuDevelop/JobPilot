@@ -64,6 +64,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jobpilot.app.data.model.JobValidityChecker
 import com.jobpilot.app.data.model.JobValidityStatus
 import com.jobpilot.app.data.model.JobWithApplication
 import com.jobpilot.app.data.model.LocationClusterHelper
@@ -129,7 +130,8 @@ fun HomeScreen(
         jobs.count { it.job.validityStatus.equals(JobValidityStatus.VERIFIED.name, ignoreCase = true) }
     }
 
-    val filteredJobs = remember(jobs, searchQuery, selectedSegment, expandedLocations, settings.includeRemote, settings.enabledSources, filterState) {
+    val filteredJobs = remember(jobs, searchQuery, selectedSegment, settings.country, settings.preferredLocations, settings.expandNearbyCities, settings.includeRemote, settings.enabledSources, filterState) {
+        val preferredList = LocationClusterHelper.parseLocationList(settings.preferredLocations)
         val base = jobs.filter { item ->
             val job = item.job
             val text = "${job.title} ${job.description}".lowercase()
@@ -148,12 +150,17 @@ fun HomeScreen(
             val matchesLocation = if (selectedSegment == 1) {
                 true
             } else {
-                LocationClusterHelper.matchesUserLocations(
+                JobValidityChecker.passesDeterministicGate(
+                    title = job.title,
                     location = job.location,
-                    isRemote = job.isRemote,
-                    preferred = expandedLocations,
-                    includeRemote = settings.includeRemote
-                )
+                    description = job.description,
+                    userCountry = settings.country,
+                    preferredLocations = preferredList,
+                    includeRemote = settings.includeRemote,
+                    selectedSeniorities = filterState.selectedSeniorities,
+                    selectedJobTypes = filterState.selectedJobTypes,
+                    expandNearby = settings.expandNearbyCities
+                ).passed
             }
             val matchesDomain = if (filterState.selectedDomains.isEmpty()) {
                 true

@@ -73,7 +73,8 @@ fun ApiKeysSheet(
         geminiModel: String,
         autoFallback: Boolean,
         serperKey: String,
-        apolloKey: String
+        apolloKey: String,
+        hunterKey: String
     ) -> Unit,
     onTestProviderKey: suspend (
         provider: AiProviderType,
@@ -98,6 +99,7 @@ fun ApiKeysSheet(
     var geminiInput by remember { mutableStateOf("") }
     var serperInput by remember { mutableStateOf("") }
     var apolloInput by remember { mutableStateOf("") }
+    var hunterInput by remember { mutableStateOf("") }
 
     var nvidiaModel by remember(currentNvidiaModel) {
         mutableStateOf(currentNvidiaModel.ifBlank { "nvidia/llama-3.3-nemotron-super-49b-v1.5" })
@@ -374,6 +376,20 @@ fun ApiKeysSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            OutlinedTextField(
+                value = hunterInput,
+                onValueChange = { hunterInput = it },
+                label = {
+                    Text(
+                        if (keyVaultStatus.hasHunterKey) "Hunter.io API Key (Active — leave blank to keep)"
+                        else "Hunter.io API Key (verified referral emails)"
+                    )
+                },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             PrimaryPillButton(
                 text = "Save Keys & Provider",
                 leadingIcon = Icons.Outlined.Key,
@@ -386,7 +402,8 @@ fun ApiKeysSheet(
                         geminiModel.trim().ifBlank { GeminiClient.DEFAULT_MODEL },
                         autoFallback,
                         serperInput.trim(),
-                        apolloInput.trim()
+                        apolloInput.trim(),
+                        hunterInput.trim()
                     )
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -489,6 +506,8 @@ fun FilterSheet(
         preferredLocations: String,
         includeRemote: Boolean,
         expandNearby: Boolean,
+        paidOnly: Boolean,
+        minStipendMonthlyInr: Int,
         customDomains: Set<String>,
         enabledSources: Set<String>,
         newFilterState: JobFilterState
@@ -509,6 +528,8 @@ fun FilterSheet(
 
     var selectedJobTypes by remember(filterState.selectedJobTypes) { mutableStateOf(filterState.selectedJobTypes) }
     var selectedSeniorities by remember(filterState.selectedSeniorities) { mutableStateOf(filterState.selectedSeniorities) }
+    var paidOnly by remember(settings.paidOnly) { mutableStateOf(settings.paidOnly) }
+    var minStipendInput by remember(settings.minStipendMonthlyInr) { mutableStateOf(settings.minStipendMonthlyInr) }
     var enabledSources by remember(settings.enabledSources) { mutableStateOf(settings.enabledSources) }
     var sortBy by remember(filterState.sortBy) { mutableStateOf(filterState.sortBy) }
 
@@ -724,6 +745,64 @@ fun FilterSheet(
                 }
             }
 
+            // Compensation (Paid / Unpaid + Stipend floor)
+            ArchitecturalCard(contentPadding = 16.dp) {
+                SectionHeaderLabel("Compensation")
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Paid Only (hide unpaid / performance-only roles)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary
+                    )
+                    Switch(
+                        checked = paidOnly,
+                        onCheckedChange = { paidOnly = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.ctaText,
+                            checkedTrackColor = colors.cta
+                        )
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = minStipendInput.toString(),
+                        onValueChange = {
+                            minStipendInput = it.toIntOrNull() ?: 0
+                        },
+                        label = { Text("Minimum Monthly Stipend (₹)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "0 = no floor",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+                val hint = when {
+                    !paidOnly -> "All roles including unpaid will be shown."
+                    minStipendInput > 0 -> "Only paid roles with stipend >= ₹$minStipendInput/month will be shown."
+                    else -> "Only paid roles will be shown; unpaid / performance-only roles are hidden."
+                }
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                )
+            }
+
             // Domains (searchable + custom)
             ArchitecturalCard(contentPadding = 16.dp) {
                 SectionHeaderLabel("Domains")
@@ -861,6 +940,8 @@ fun FilterSheet(
                         locationsInput.trim(),
                         includeRemote,
                         expandNearby,
+                        paidOnly,
+                        minStipendInput,
                         customDomains,
                         enabledSources,
                         JobFilterState(

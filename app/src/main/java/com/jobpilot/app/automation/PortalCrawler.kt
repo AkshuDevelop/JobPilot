@@ -50,18 +50,25 @@ class PortalCrawler(private val context: Context) {
                 continue
             }
 
-            val searchUrl = buildSearchUrl(portal, settings, resumeKeywords)
-            val jobs = runCatching {
-                extractJobsFromPortal(portal, searchUrl)
-            }.getOrDefault(emptyList())
+            val searchUrls = buildSearchUrls(portal, settings, resumeKeywords)
+            val portalCollected = mutableListOf<DiscoveredJob>()
+            for (searchUrl in searchUrls) {
+                val jobs = runCatching {
+                    extractJobsFromPortal(portal, searchUrl)
+                }.getOrDefault(emptyList())
+                portalCollected.addAll(jobs)
+            }
 
             // Strictly allow ONLY individual leaf job URLs
-            val validJobs = jobs.filter { job ->
-                job.url.isNotBlank() &&
-                    job.title.isNotBlank() &&
-                    JobUrlFilter.isIndividualJobUrl(job.url, job.title)
-            }
+            val validJobs = portalCollected
+                .distinctBy { it.url.lowercase(Locale.US).trimEnd('/') }
+                .filter { job ->
+                    job.url.isNotBlank() &&
+                        job.title.isNotBlank() &&
+                        JobUrlFilter.isIndividualJobUrl(job.url, job.title)
+                }
             collected.addAll(validJobs)
+            runCatching { CookieManager.getInstance().flush() }
         }
 
         val deduped = collected.distinctBy { it.url.lowercase(Locale.US).trimEnd('/') }
@@ -233,14 +240,24 @@ class PortalCrawler(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun buildSearchUrl(
+    private fun buildSearchUrls(
         portal: PortalType,
         settings: UserSettings,
         resumeKeywords: Set<String>
+    ): List<String> {
+        val roles = settings.targetRoles.split(',').map { it.trim() }.filter { it.isNotBlank() }
+            .ifEmpty { listOfNotNull(resumeKeywords.firstOrNull()) }
+            .ifEmpty { listOf("software engineer intern") }
+            .distinct()
+            .take(2)
+        return roles.map { role -> buildSearchUrlForRole(portal, role, settings) }.distinct()
+    }
+
+    private fun buildSearchUrlForRole(
+        portal: PortalType,
+        primaryRole: String,
+        settings: UserSettings
     ): String {
-        val primaryRole = settings.targetRoles.split(',').map { it.trim() }.firstOrNull { it.isNotBlank() }
-            ?: resumeKeywords.firstOrNull()
-            ?: "software engineer intern"
         val primaryCity = settings.preferredLocations.split(',').map { it.trim() }.firstOrNull { it.isNotBlank() }
             ?: "India"
         val wantsIntern = settings.selectedJobTypes.any { it.contains("intern", ignoreCase = true) } ||

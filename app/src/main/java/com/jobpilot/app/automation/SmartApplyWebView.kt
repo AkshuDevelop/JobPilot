@@ -33,8 +33,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.model.ApplicantProfile
 import com.jobpilot.app.data.model.ResumeProfileData
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.coroutines.resume
 
 /**
  * Pure Kotlin helper that builds a rich, synonym-dense field map from [ApplicantProfile]
@@ -197,6 +200,143 @@ class SmartApplyController {
             onResult(if (decoded == "null") "[]" else decoded)
         }
     }
+
+    /**
+     * Captures a compact interactive DOM snapshot (`{url, title, visibleTextSnippet, interactiveElements}`)
+     * and assigns stable `data-jp-idx` attributes so [SmartApplyAgent] can click/fill/select accurately.
+     */
+    suspend fun capturePageSnapshot(): String {
+        val wv = webView ?: return """{"url":"","title":"","visibleTextSnippet":"","interactiveElements":[]}"""
+        return suspendCancellableCoroutine { cont ->
+            wv.evaluateJavascript(CAPTURE_SNAPSHOT_JS) { raw ->
+                val decoded = if (raw != null && raw.startsWith("\"")) {
+                    runCatching { JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault("{}")
+                } else {
+                    raw ?: "{}"
+                }
+                if (cont.isActive) cont.resume(if (decoded == "null") "{}" else decoded)
+            }
+        }
+    }
+
+    /**
+     * Executes a single [AgentAction] (`click`, `fill`, `select_option`, `attach_pdf`) against
+     * the element marked with `data-jp-idx` from the latest [capturePageSnapshot].
+     */
+    suspend fun executeAgentAction(action: AgentAction): Boolean {
+        val wv = webView ?: return false
+        val type = action.type.lowercase()
+        val escapedVal = JSONObject.quote(action.value)
+
+        return when (type) {
+            "click", "attach_pdf" -> {
+                val script = """
+                    (function() {
+                      const el = document.querySelector('[data-jp-idx="${action.idx}"]');
+                      if (!el) return false;
+                      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+                      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+                      el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                      if (typeof el.click === 'function') el.click();
+                      return true;
+                    })();
+                """.trimIndent()
+                evalBoolJs(wv, script)
+            }
+
+            "fill" -> {
+                val script = """
+                    (function() {
+                      const el = document.querySelector('[data-jp-idx="${action.idx}"]');
+                      if (!el) return false;
+                      const val = $escapedVal;
+                      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                      el.focus();
+                      if (el.getAttribute && el.getAttribute('contenteditable') === 'true') {
+                        el.innerText = val;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                        el.dispatchEvent(new Event('blur', { bubbles: true }));
+                        return true;
+                      }
+                      const lastVal = el.value;
+                      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                      if (desc && desc.set) desc.set.call(el, val);
+                      else el.value = val;
+                      if (el._valueTracker) el._valueTracker.setValue(lastVal);
+                      el.dispatchEvent(new Event('input', { bubbles: true }));
+                      el.dispatchEvent(new Event('change', { bubbles: true }));
+                      el.dispatchEvent(new Event('blur', { bubbles: true }));
+                      return true;
+                    })();
+                """.trimIndent()
+                evalBoolJs(wv, script)
+            }
+
+            "select_option" -> {
+                val nativeOrOpen = """
+                    (function() {
+                      const el = document.querySelector('[data-jp-idx="${action.idx}"]');
+                      if (!el) return 'miss';
+                      const norm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+                      const target = norm($escapedVal);
+                      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                      if (el.tagName === 'SELECT') {
+                        const opts = Array.from(el.options || []);
+                        const match = opts.find(o => norm(o.text) === target || norm(o.value) === target) ||
+                                      opts.find(o => norm(o.text).includes(target) || norm(o.value).includes(target));
+                        if (!match) return 'miss';
+                        el.value = match.value;
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                        el.dispatchEvent(new Event('blur', { bubbles: true }));
+                        return 'done';
+                      }
+                      el.click();
+                      return 'opened';
+                    })();
+                """.trimIndent()
+                val outcome = evalStringJs(wv, nativeOrOpen)
+                if (outcome == "done") return true
+                if (outcome == "opened") {
+                    delay(350L)
+                    val pickOptionJs = """
+                        (function() {
+                          const norm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+                          const target = norm($escapedVal);
+                          const opts = Array.from(document.querySelectorAll('[role="option"], [role="listbox"] li, li[data-value]'));
+                          const match = opts.find(o => norm(o.innerText || o.textContent) === target) ||
+                                        opts.find(o => norm(o.innerText || o.textContent).includes(target));
+                          if (!match) return false;
+                          match.click();
+                          return true;
+                        })();
+                    """.trimIndent()
+                    return evalBoolJs(wv, pickOptionJs)
+                }
+                false
+            }
+
+            else -> false
+        }
+    }
+
+    private suspend fun evalBoolJs(wv: WebView, script: String): Boolean =
+        suspendCancellableCoroutine { cont ->
+            wv.evaluateJavascript(script) { raw ->
+                if (cont.isActive) cont.resume(raw?.trim()?.equals("true", ignoreCase = true) == true)
+            }
+        }
+
+    private suspend fun evalStringJs(wv: WebView, script: String): String =
+        suspendCancellableCoroutine { cont ->
+            wv.evaluateJavascript(script) { raw ->
+                val clean = raw?.trim()?.trim('"').orEmpty()
+                if (cont.isActive) cont.resume(clean)
+            }
+        }
 
     /**
      * Clicks a non-submit multi-step button (`Next`, `Continue`, `Save & Continue`).
@@ -497,6 +637,64 @@ class SmartApplyController {
                 }
               }
               return false;
+            })();
+        """.trimIndent()
+
+        private val CAPTURE_SNAPSHOT_JS = """
+            (function() {
+              document.querySelectorAll('[data-jp-idx]').forEach(e => e.removeAttribute('data-jp-idx'));
+              const selector = 'button, a, input, textarea, select, [role="button"], [role="combobox"], [role="textbox"], [role="radio"], [role="checkbox"], [aria-haspopup="listbox"], [contenteditable="true"]';
+              const els = Array.from(document.querySelectorAll(selector));
+              const items = [];
+              let idx = 0;
+              for (const el of els) {
+                if (idx >= 60) break;
+                const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 1, height: 1 };
+                const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (el.disabled || (style && (style.display === 'none' || style.visibility === 'hidden'))) continue;
+                const type = (el.type || '').toLowerCase();
+                if (type === 'hidden' || type === 'password') continue;
+                if (type !== 'file' && rect.width === 0 && rect.height === 0) continue;
+
+                el.setAttribute('data-jp-idx', String(idx));
+                let label = '';
+                if (el.id) {
+                  const lbl = document.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
+                  if (lbl) label = lbl.innerText || lbl.textContent;
+                }
+                if (!label) {
+                  const item = el.closest && el.closest('[role="listitem"], [data-params]');
+                  if (item) {
+                    const h = item.querySelector('[role="heading"]');
+                    if (h) label = h.innerText || h.textContent;
+                  }
+                }
+                if (!label) {
+                  label = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder'))) || el.name || '';
+                }
+                const text = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+                const entry = {
+                  idx: idx,
+                  tag: el.tagName.toLowerCase(),
+                  type: type || '',
+                  role: (el.getAttribute && el.getAttribute('role')) || '',
+                  label: (label || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+                  text: text
+                };
+                if (el.tagName === 'SELECT') {
+                  entry.options = Array.from(el.options || []).slice(0, 10).map(o => (o.text || o.value || '').trim()).filter(Boolean);
+                }
+                items.push(entry);
+                idx++;
+              }
+              const snippet = (document.body && document.body.innerText ? document.body.innerText : '')
+                .replace(/\s+/g, ' ').trim().slice(0, 700);
+              return JSON.stringify({
+                url: location.href || '',
+                title: document.title || '',
+                visibleTextSnippet: snippet,
+                interactiveElements: items
+              });
             })();
         """.trimIndent()
     }

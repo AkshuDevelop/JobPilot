@@ -178,6 +178,18 @@ class JobPilotRepository(
                 val cleanDesc = item.description.trim()
                 val cleanEmail = item.contactEmail.trim()
 
+                val compensation = JobValidityChecker.parseCompensation(
+                    "${item.compensationLabel} ${item.description}"
+                )
+                if (!JobValidityChecker.passesPaidStipendGate(
+                        compensation = compensation,
+                        paidOnly = currentSettings.paidOnly,
+                        minStipendFloor = currentSettings.minStipendMonthlyInr
+                    )
+                ) {
+                    continue
+                }
+
                 val gate = JobValidityChecker.passesDeterministicGate(
                     title = cleanTitle,
                     location = item.location.trim(),

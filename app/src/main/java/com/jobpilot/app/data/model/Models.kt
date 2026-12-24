@@ -379,7 +379,17 @@ data class DiscoveredJob(
     val isRemote: Boolean = false,
     val isNcr: Boolean = false,
     val contactEmail: String = "",
-    val contactName: String = ""
+    val contactName: String = "",
+    /** True when the portal card / JD indicates a paid role (stipend or salary). */
+    val isPaid: Boolean = true,
+    /** Minimum monthly stipend/salary in INR parsed from the card or JD text (0 = unknown/unfiltered). */
+    val minStipendMonthlyInr: Int = 0,
+    /** Maximum monthly stipend/salary in INR parsed from the card or JD text. */
+    val maxStipendMonthlyInr: Int = 0,
+    /** Human-readable compensation label from the portal card (e.g. "₹15,000/month", "Unpaid"). */
+    val compensationLabel: String = "",
+    /** Epoch milliseconds when the posting was first seen / posted, when available. */
+    val postedAtMillis: Long = 0
 )
 
 @Serializable

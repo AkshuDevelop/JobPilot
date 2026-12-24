@@ -881,11 +881,12 @@ fun JobPilotApp(container: AppContainer) {
                 currentGeminiModel = settings.geminiModel,
                 currentAutoFallback = settings.aiAutoFallback,
                 onDismiss = { showApiKeysSheet = false },
-                onSaveKeys = { primaryProvider, nvidiaKey, nvidiaModel, geminiKey, geminiModel, autoFallback, serperKey, apolloKey ->
+                onSaveKeys = { primaryProvider, nvidiaKey, nvidiaModel, geminiKey, geminiModel, autoFallback, serperKey, apolloKey, hunterKey ->
                     if (nvidiaKey.isNotBlank()) container.keyVault.nvidiaApiKey = nvidiaKey
                     if (geminiKey.isNotBlank()) container.keyVault.geminiApiKey = geminiKey
                     if (serperKey.isNotBlank()) container.keyVault.serperApiKey = serperKey
                     if (apolloKey.isNotBlank()) container.keyVault.apolloApiKey = apolloKey
+                    if (hunterKey.isNotBlank()) container.keyVault.hunterApiKey = hunterKey
                     container.aiRouter.primaryProvider = primaryProvider
                     container.aiRouter.autoFallback = autoFallback
                     container.nvidiaClient.setModel(nvidiaModel)
@@ -976,13 +977,15 @@ fun JobPilotApp(container: AppContainer) {
                 settings = settings,
                 filterState = filterState,
                 onDismiss = { showFilterSheet = false },
-                onApply = { country, preferredLocations, includeRemote, expandNearby, customDomains, enabledSources, newFilterState ->
+                onApply = { country, preferredLocations, includeRemote, expandNearby, paidOnly, minStipendMonthlyInr, customDomains, enabledSources, newFilterState ->
                     filterState = newFilterState
                     scope.launch {
                         container.preferences.setCountry(country)
                         container.preferences.setPreferredLocations(preferredLocations)
                         container.preferences.setIncludeRemote(includeRemote)
                         container.preferences.setExpandNearbyCities(expandNearby)
+                        container.preferences.setPaidOnly(paidOnly)
+                        container.preferences.setMinStipendMonthlyInr(minStipendMonthlyInr)
                         container.preferences.setCustomDomains(customDomains)
                         container.preferences.setEnabledSources(enabledSources)
                         container.preferences.setSelectedJobTypes(newFilterState.selectedJobTypes)

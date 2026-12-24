@@ -2,6 +2,24 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.14.0] - 2026-12-24
+
+### Added
+- **Email Recipient Validator (`EmailRecipientValidator`)**: Hard-blocks job-board domains (`internshala.com`, `naukri.com`, `linkedin.com`, `indeed.com`, `unstop.com`, `wellfound.com`, `instahyre.com`, `glassdoor.com`) and generic role mailboxes (`complaints@`, `support@`, `noreply@`, `no-reply@`, `privacy@`, `legal@`, `grievance@`, `help@`), demotes `info@`/`contact@`, and is enforced inside `GmailSender` before any application or referral email is sent.
+- **Paid / Unpaid & Stipend Floor Gate**: `DiscoveredJob` now carries `isPaid`, `minStipendMonthlyInr`, `maxStipendMonthlyInr`, `compensationLabel`, and `postedAtMillis`; `JobValidityChecker.parseCompensation` parses stipend from cards/JD text (detects "Unpaid", "₹0", "No stipend", "Performance based only"); `FilterSheet` adds **Paid Only** (default ON) + **Minimum Monthly Stipend (₹)**; enforced in `JobPilotRepository` before AI scoring so unpaid/below-floor roles never reach the tailor.
+- **Unit tests**: `EmailRecipientValidatorTest`, `StipendPaidGateTest`, extended `ResumeEntityLockTest` (zero project deduction + "Ankush Yadav" identity lock), extended `GeoSeniorityGateTest` (non-remote Chennai rejected for Delhi; NCR nearby-cluster match).
+
+### Fixed
+- Stipend parser prefix backtracking (e.g. `₹30k` no longer collapses to ₹3).
+
+## [0.13.0] - 2026-12-22
+
+### Added
+- **Autonomous Multi-Step AI Browser Agent (`SmartApplyAgent`)**: Drives `SmartApplyWebView` step-by-step using compact interactive DOM snapshots (`capturePageSnapshot`), executing `click`, React/Vue/Angular `fill`, native + custom ARIA listbox `select_option`, and `attach_pdf` actions (`executeAgentAction`) with live step progress, repeated-click loop detection, and an immediate **`Stop`** button.
+- **Multi-Source Referral Email Finder (`ReferralFinder`)**: Added optional encrypted **Hunter.io** BYO API key (`hunterApiKey` in `SecureKeyVault` & `ApiKeysSheet`), zero-key company page email scraping (`/about`, `/team`, `/contact`, `/careers`), public web email search, generic non-human email filtering (`info@`, `support@`, `noreply@`, etc.), and verified-email-first ranking.
+- **Strict City & Internship-Seniority Gate (`JobValidityChecker.isStrictCityMatch`)**: Strictly rejects non-remote cities outside your selected city + nearby cluster (e.g. non-remote Chennai when only Delhi is selected) across both scanning and `HomeScreen`, and enforces early-career seniority blocking whenever `Internship` is selected without explicit Mid/Senior.
+- **Multi-Query Authenticated Portal Crawling (`PortalCrawler`)**: Crawls up to 2 target roles per signed-in portal for broader leaf-URL coverage.
+
 ## [0.12.2] - 2026-12-22
 
 ### Fixed

@@ -13,6 +13,7 @@ data class KeyVaultStatus(
     val hasNvidiaKey: Boolean = false,
     val hasSerperKey: Boolean = false,
     val hasApolloKey: Boolean = false,
+    val hasHunterKey: Boolean = false,
     val gmailConnected: Boolean = false,
     val gmailEmail: String = ""
 )
@@ -51,6 +52,13 @@ class SecureKeyVault(context: Context) {
             refreshStatus()
         }
 
+    var hunterApiKey: String
+        get() = prefs.getString(KEY_HUNTER_API, "").orEmpty().trim()
+        set(value) {
+            prefs.edit().putString(KEY_HUNTER_API, value.trim()).apply()
+            refreshStatus()
+        }
+
     var gmailClientId: String
         get() = prefs.getString(KEY_GMAIL_CLIENT_ID, "").orEmpty().trim()
         set(value) {
@@ -73,6 +81,8 @@ class SecureKeyVault(context: Context) {
 
     fun hasApolloKey(): Boolean = apolloApiKey.isNotBlank()
 
+    fun hasHunterKey(): Boolean = hunterApiKey.isNotBlank()
+
     fun isGmailConnected(): Boolean = gmailAccountEmail.isNotBlank()
 
     fun clearGmailAccount() {
@@ -92,6 +102,7 @@ class SecureKeyVault(context: Context) {
             hasNvidiaKey = !prefs.getString(KEY_NVIDIA_API, "").isNullOrBlank(),
             hasSerperKey = !prefs.getString(KEY_SERPER_API, "").isNullOrBlank(),
             hasApolloKey = !prefs.getString(KEY_APOLLO_API, "").isNullOrBlank(),
+            hasHunterKey = !prefs.getString(KEY_HUNTER_API, "").isNullOrBlank(),
             gmailConnected = email.isNotBlank(),
             gmailEmail = email
         )
@@ -107,6 +118,7 @@ class SecureKeyVault(context: Context) {
         private const val KEY_NVIDIA_API = "nvidia_api_key"
         private const val KEY_SERPER_API = "serper_api_key"
         private const val KEY_APOLLO_API = "apollo_api_key"
+        private const val KEY_HUNTER_API = "hunter_api_key"
         private const val KEY_GMAIL_CLIENT_ID = "gmail_client_id"
         private const val KEY_GMAIL_ACCOUNT_EMAIL = "gmail_account_email"
 

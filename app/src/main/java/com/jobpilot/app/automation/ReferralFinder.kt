@@ -18,6 +18,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.jsoup.Jsoup
 import java.io.IOException
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -134,7 +135,21 @@ class ReferralFinder(
             }
         }
 
-        // 3. Serper LinkedIn dorks (if BYO Serper key exists)
+        // 3. Hunter.io Domain Search (if BYO Hunter key exists)
+        val hunterKey = keyVault.hunterApiKey.trim()
+        val inferredDomain = inferCompanyDomain(cleanCompany)
+        if (hunterKey.isNotBlank() && inferredDomain.isNotBlank()) {
+            runCatching {
+                searchHunterDomain(hunterKey, inferredDomain, cleanCompany)
+            }.onSuccess { results ->
+                collected.addAll(results)
+                if (results.isNotEmpty()) sourcesUsed.add("Hunter.io")
+            }.onFailure { err ->
+                errors.add("Hunter.io: ${err.message ?: "search failed"}")
+            }
+        }
+
+        // 4. Serper LinkedIn dorks (if BYO Serper key exists)
         val serperKey = keyVault.serperApiKey.trim()
         if (serperKey.isNotBlank()) {
             runCatching {
@@ -152,7 +167,19 @@ class ReferralFinder(
             }
         }
 
-        // 4. Tier 1: Zero-key automatic public web discovery for referring/hiring posts & LinkedIn profiles
+        // 5. Zero-key company page email scrape (/about, /team, /contact, /careers) when no verified email yet
+        if (collected.none { it.email.isNotBlank() } && inferredDomain.isNotBlank()) {
+            runCatching {
+                scrapeCompanyTeamEmails(inferredDomain, cleanCompany)
+            }.onSuccess { results ->
+                if (results.isNotEmpty()) {
+                    collected.addAll(results)
+                    sourcesUsed.add("Company Site Emails")
+                }
+            }
+        }
+
+        // 6. Tier 1: Zero-key automatic public web discovery for referring/hiring posts & LinkedIn profiles
         if (collected.size < 3) {
             runCatching {
                 searchPublicWebPeople(cleanCompany, cleanRole, cookieHeader)
@@ -178,7 +205,9 @@ class ReferralFinder(
             }
         }
 
-        val ranked = deduped.sortedBy { rankCandidate(it, cleanRole) }
+        val ranked = deduped
+            .filter { it.email.isBlank() || !isGenericNonHumanEmail(it.email) || it.source == "Job Post" }
+            .sortedBy { rankCandidate(it, cleanRole) }
 
         ReferralSearchResult(
             candidates = ranked,
@@ -213,25 +242,88 @@ class ReferralFinder(
      * 5: Other
      */
     private fun rankCandidate(candidate: ReferralCandidate, roleHint: String): Int {
-        if (candidate.source == "Job Post" && candidate.email.isNotBlank()) return 0
+        val hasPersonalEmail = candidate.email.isNotBlank() && !isGenericNonHumanEmail(candidate.email)
+        val sourceRank = when {
+            candidate.source == "Job Post" && candidate.email.isNotBlank() -> 0
+            candidate.source == "Apollo.io" && hasPersonalEmail -> 10
+            candidate.source == "Hunter.io" && hasPersonalEmail -> 15
+            hasPersonalEmail -> 20
+            else -> 40
+        }
         val title = "${candidate.title} ${candidate.snippet}".lowercase(Locale.US)
-        val hasEmailBoost = if (candidate.email.isNotBlank()) 0 else 1
-        val base = when {
+        val roleBonus = when {
             title.contains("hiring manager") ||
                 title.contains("tech recruiter") ||
                 title.contains("technical recruiter") ||
                 title.contains("talent acquisition") ||
-                title.contains("recruiter") -> 10
+                title.contains("recruiter") -> 0
             title.contains("engineering manager") ||
                 title.contains("tech lead") ||
                 title.contains("staff engineer") ||
-                title.contains("principal") -> 20
-            title.contains("senior") && (title.contains("engineer") || title.contains("developer")) -> 30
-            roleHint.isNotBlank() && roleHint.lowercase(Locale.US).split(" ").any { w -> w.length >= 3 && title.contains(w) } -> 32
-            title.contains("founder") || title.contains("cto") || title.contains("vp engineering") -> 40
-            else -> 50
+                title.contains("principal") -> 3
+            title.contains("senior") && (title.contains("engineer") || title.contains("developer")) -> 5
+            roleHint.isNotBlank() && roleHint.lowercase(Locale.US).split(" ").any { w -> w.length >= 3 && title.contains(w) } -> 6
+            title.contains("founder") || title.contains("cto") || title.contains("vp engineering") -> 7
+            else -> 9
         }
-        return base + hasEmailBoost
+        return sourceRank + roleBonus
+    }
+
+    private fun inferCompanyDomain(company: String): String {
+        val slug = company.lowercase(Locale.US)
+            .replace(Regex("\\b(inc|ltd|llc|pvt|private|limited|technologies|technology|corp|labs)\\b"), "")
+            .replace(Regex("[^a-z0-9]"), "")
+            .trim()
+        return if (slug.length >= 2) "$slug.com" else ""
+    }
+
+    private fun searchHunterDomain(apiKey: String, domain: String, company: String): List<ReferralCandidate> {
+        val url = "https://api.hunter.io/v2/domain-search?domain=$domain&api_key=$apiKey&limit=10"
+        val req = Request.Builder().url(url).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("Hunter HTTP ${resp.code}")
+            }
+            return parseHunterDomainResponse(body, company)
+        }
+    }
+
+    private fun scrapeCompanyTeamEmails(domain: String, company: String): List<ReferralCandidate> {
+        val paths = listOf("/about", "/team", "/contact", "/careers")
+        val emails = linkedSetOf<String>()
+        for (path in paths) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://$domain$path")
+                    .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) Chrome/126.0")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val html = resp.body?.string().orEmpty()
+                    if (html.isBlank()) return@use
+                    val text = Jsoup.parse(html).text()
+                    extractEmailsFromJd(text)
+                        .filter { it.endsWith("@$domain", ignoreCase = true) && !isGenericNonHumanEmail(it) }
+                        .forEach { emails.add(it) }
+                }
+            }
+            if (emails.size >= 4) break
+        }
+        return emails.map { email ->
+            ReferralCandidate(
+                name = email.substringBefore('@').replace('.', ' ').replace('_', ' ')
+                    .split(' ')
+                    .joinToString(" ") { w -> w.replaceFirstChar { it.titlecase(Locale.US) } },
+                title = "Company Contact",
+                company = company,
+                linkedInUrl = "",
+                email = email,
+                source = "Company Site",
+                snippet = "Found on https://$domain"
+            )
+        }
     }
 
     private fun searchPublicWebPeople(
@@ -397,5 +489,54 @@ class ReferralFinder(
             "<a[^>]*class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
+
+        private val GENERIC_EMAIL_PREFIXES = setOf(
+            "info", "support", "noreply", "no-reply", "privacy", "legal", "admin", "help",
+            "sales", "billing", "press", "security", "notifications", "mailer-daemon",
+            "contact", "hello", "team"
+        )
+
+        /**
+         * Pure JVM-testable check rejecting non-human/generic role mailboxes.
+         */
+        fun isGenericNonHumanEmail(email: String): Boolean {
+            val clean = email.trim().lowercase(Locale.US)
+            if (!clean.contains('@')) return true
+            val prefix = clean.substringBefore('@')
+            return prefix in GENERIC_EMAIL_PREFIXES
+        }
+
+        /**
+         * Pure JVM-testable parser for Hunter.io `GET /v2/domain-search` JSON responses.
+         */
+        fun parseHunterDomainResponse(rawJson: String, company: String): List<ReferralCandidate> {
+            val parser = Json { ignoreUnknownKeys = true; isLenient = true }
+            val root = runCatching { parser.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+                ?: return emptyList()
+            val emails = root["data"]?.jsonObject?.get("emails")?.jsonArray ?: return emptyList()
+
+            return emails.mapNotNull { el ->
+                val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val email = obj["value"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (email.isBlank() || isGenericNonHumanEmail(email)) return@mapNotNull null
+
+                val firstName = obj["first_name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val lastName = obj["last_name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val fullName = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
+                    .ifBlank { email.substringBefore('@').replace('.', ' ') }
+                val position = obj["position"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val linkedIn = obj["linkedin"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+
+                ReferralCandidate(
+                    name = fullName,
+                    title = position.ifBlank { "Team Member" },
+                    company = company,
+                    linkedInUrl = linkedIn,
+                    email = email,
+                    source = "Hunter.io",
+                    snippet = listOf(position, company).filter { it.isNotBlank() }.joinToString(" at ")
+                )
+            }
+        }
     }
 }

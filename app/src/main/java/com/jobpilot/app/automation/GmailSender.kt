@@ -6,6 +6,7 @@ import com.jobpilot.app.data.db.ReferralEntity
 import com.jobpilot.app.data.model.JobStage
 import com.jobpilot.app.data.model.ReferralStatus
 import com.jobpilot.app.data.repo.JobPilotRepository
+import com.jobpilot.app.automation.EmailRecipientValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -48,6 +49,11 @@ class GmailSender(
         if (to.isBlank() || !to.contains("@")) {
             return@withContext Result.failure(IllegalArgumentException("Recipient email address is missing or invalid."))
         }
+        if (EmailRecipientValidator.isBlocked(to)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Blocked recipient: '$to' is a job-board or generic role mailbox and cannot receive outreach.")
+            )
+        }
 
         val token = gmailAuthManager.fetchAccessToken().getOrElse { return@withContext Result.failure(it) }
         val pdfFile = application.tailoredPdfPath.takeIf { it.isNotBlank() }?.let { File(it) }
@@ -86,6 +92,11 @@ class GmailSender(
         val to = referral.contactEmail.trim()
         if (to.isBlank() || !to.contains("@")) {
             return@withContext Result.failure(IllegalArgumentException("Referral contact email is missing or invalid."))
+        }
+        if (EmailRecipientValidator.isBlocked(to)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Blocked recipient: '$to' is a job-board or generic role mailbox and cannot receive outreach.")
+            )
         }
 
         val token = gmailAuthManager.fetchAccessToken().getOrElse { return@withContext Result.failure(it) }

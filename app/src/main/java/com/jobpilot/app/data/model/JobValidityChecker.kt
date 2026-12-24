@@ -79,6 +79,85 @@ object JobValidityChecker {
         "remoteok.com"
     )
 
+    data class CompensationInfo(
+        val isPaid: Boolean = true,
+        val minStipendMonthlyInr: Int = 0,
+        val maxStipendMonthlyInr: Int = 0,
+        val label: String = ""
+    )
+
+    private val UNPAID_KEYWORDS = listOf(
+        "unpaid", "no stipend", "without stipend", "stipend: na", "stipend n/a",
+        "performance based only", "commission only", "₹0", "rs 0", "inr 0",
+        "zero stipend", "honorarium", "volunteer"
+    )
+
+    private val STIPEND_AMOUNT_REGEX = Regex(
+        """(?:₹|rs\.?|inr|rupees?)\s*(\d{1,3}(?:,\d{3})*|\d{2,6})(?!\d)(?!\s*k)\s*(?:per\s*month|/month|/mo|monthly|stipend|pm)?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val STIPEND_K_REGEX = Regex(
+        """(?:₹|rs\.?|inr)\s*(\d{1,3}(?:,\d{3})*|\d{1,3})\s*k\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Parses compensation from portal card salary text + JD body.
+     * Returns isPaid=false when the text signals unpaid/volunteer/performance-only.
+     */
+    fun parseCompensation(text: String): CompensationInfo {
+        val lower = text.lowercase(Locale.US)
+        if (UNPAID_KEYWORDS.any { kw -> kw in lower }) {
+            return CompensationInfo(
+                isPaid = false,
+                minStipendMonthlyInr = 0,
+                maxStipendMonthlyInr = 0,
+                label = "Unpaid"
+            )
+        }
+        val amounts = mutableListOf<Int>()
+        STIPEND_AMOUNT_REGEX.findAll(lower).forEach { m ->
+            val raw = m.groupValues[1].replace(",", "")
+            raw.toIntOrNull()?.let { amounts += it }
+        }
+        STIPEND_K_REGEX.findAll(lower).forEach { m ->
+            val raw = m.groupValues[1].replace(",", "")
+            raw.toIntOrNull()?.let { amounts += it * 1000 }
+        }
+        if (amounts.isNotEmpty()) {
+            val min = amounts.minOrNull() ?: 0
+            val max = amounts.maxOrNull() ?: 0
+            val label = when {
+                min == max -> "₹$min/month"
+                else -> "₹$min – ₹$max/month"
+            }
+            return CompensationInfo(isPaid = true, minStipendMonthlyInr = min, maxStipendMonthlyInr = max, label = label)
+        }
+        // Paid signal present but no amount parsed (e.g. "stipend", "salary")
+        if (listOf("stipend", "salary", "ctc", "per month", "/month", "monthly").any { kw -> kw in lower }) {
+            return CompensationInfo(isPaid = true, minStipendMonthlyInr = 0, maxStipendMonthlyInr = 0, label = "Paid")
+        }
+        return CompensationInfo(isPaid = true, minStipendMonthlyInr = 0, maxStipendMonthlyInr = 0, label = "")
+    }
+
+    /**
+     * Pure gate enforcing Paid Only (default ON) and the Minimum Monthly Stipend floor
+     * before any AI scoring runs.
+     */
+    fun passesPaidStipendGate(
+        compensation: CompensationInfo,
+        paidOnly: Boolean,
+        minStipendFloor: Int
+    ): Boolean {
+        if (paidOnly && !compensation.isPaid) return false
+        if (minStipendFloor > 0 && compensation.minStipendMonthlyInr > 0 &&
+            compensation.minStipendMonthlyInr < minStipendFloor
+        ) {
+            return false
+        }
+        return true
+    }
+
     private val CURATED_TECH_KEYWORDS: List<String> = listOf(
         "kotlin", "android", "jetpack compose", "coroutines", "mvvm", "hilt", "dagger",
         "java", "javascript", "typescript", "react", "react native", "next.js", "vue", "angular",
@@ -118,8 +197,37 @@ object JobValidityChecker {
     )
 
     /**
-     * Pure deterministic gate rejecting foreign-restricted jobs and seniority/experience
-     * mismatches before any AI scoring runs.
+     * Pure strict city filter: non-remote postings with an explicit city must match at least
+     * one city from [expandedPreferred] (e.g. non-remote Chennai is rejected when only Delhi
+     * + nearby Gurgaon/Noida/Faridabad/Ghaziabad are selected).
+     */
+    fun isStrictCityMatch(
+        location: String,
+        isRemote: Boolean,
+        expandedPreferred: List<String>,
+        includeRemote: Boolean
+    ): Boolean {
+        val locLower = location.lowercase(Locale.US).trim()
+        val jobIsRemote = isRemote ||
+            "remote" in locLower || "work from home" in locLower || "wfh" in locLower || "anywhere" in locLower
+        if (jobIsRemote && includeRemote) return true
+        if (expandedPreferred.isEmpty()) return true
+        if (locLower.isBlank() ||
+            locLower == "india" ||
+            locLower == "pan india" ||
+            "multiple locations" in locLower
+        ) {
+            return true
+        }
+        return expandedPreferred.any { city ->
+            val c = city.trim().lowercase(Locale.US)
+            c.isNotBlank() && c in locLower
+        }
+    }
+
+    /**
+     * Pure deterministic gate rejecting foreign-restricted jobs, non-matching cities,
+     * and seniority/experience mismatches before any AI scoring runs.
      */
     fun passesDeterministicGate(
         title: String,
@@ -129,7 +237,8 @@ object JobValidityChecker {
         preferredLocations: List<String> = emptyList(),
         includeRemote: Boolean = true,
         selectedSeniorities: Set<String> = emptySet(),
-        selectedJobTypes: Set<String> = emptySet()
+        selectedJobTypes: Set<String> = emptySet(),
+        expandNearby: Boolean = true
     ): GateResult {
         val titleLower = title.lowercase(Locale.US)
         val locLower = location.lowercase(Locale.US)
@@ -150,16 +259,30 @@ object JobValidityChecker {
                     return GateResult(false, "US state-only location")
                 }
             }
+
+            if (preferredLocations.isNotEmpty()) {
+                val expanded = LocationClusterHelper.expandLocations(
+                    preferredLocations.joinToString(","),
+                    expandNearby
+                )
+                val jobIsRemote = "remote" in locLower || "work from home" in locLower || "wfh" in locLower
+                if (!isStrictCityMatch(location, jobIsRemote, expanded, includeRemote)) {
+                    return GateResult(false, "Outside selected cities")
+                }
+            }
         }
 
         // 2. Seniority / years-of-experience gate
-        val earlyOnly = selectedSeniorities.isNotEmpty() &&
+        val hasMidOrSenior = selectedSeniorities.any {
+            it.contains("Mid-Level", ignoreCase = true) || it.contains("Senior", ignoreCase = true)
+        }
+        val earlyOnly = !hasMidOrSenior && (
             selectedSeniorities.any {
                 it.contains("Intern", ignoreCase = true) || it.contains("Fresher", ignoreCase = true)
-            } &&
-            selectedSeniorities.none {
-                it.contains("Mid-Level", ignoreCase = true) || it.contains("Senior", ignoreCase = true)
+            } || selectedJobTypes.any {
+                it.contains("Internship", ignoreCase = true)
             }
+        )
 
         if (earlyOnly) {
             if (SENIOR_LEVEL_REGEX.containsMatchIn(titleLower)) {
