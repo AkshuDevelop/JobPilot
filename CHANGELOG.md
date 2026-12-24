@@ -2,6 +2,14 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.16.0] - 2026-12-24
+
+### Added
+- **Smart Apply contact hardening**: Only labels "BEST REFERRAL CONTACT" for real named humans (HR, Recruiter, Talent Acquisition, Hiring Manager, peer SWE). Otherwise shows "No direct contact found yet" with "Find HR Email", "Search HR on LinkedIn", and "Copy DM" buttons. Auto-suggests company-domain emails (careers@, hr@, jobs@, talent@) verified via domain resolution, labeled "Suggested (unverified)".
+- **ResumeEntityLock on email drafts**: Applies proper-noun autocorrect (e.g. "JobPlot" → "JobPilot") and locks exact project titles from Master Resume to generated email subject/body.
+- **Title-cased display name**: User name normalized to Title Case (`Akshat Kumar`) across the `From:` pill and `Message (written as ...)` label.
+- **Company domain email suggestion**: `ReferralFinder.suggestCompanyEmails()` + `extractCompanyDomainFromUrl()` extract candidate domains from job URLs and suggest careers@/hr@/jobs@/talent@ patterns verified via MX proxy.
+
 ## [0.15.0] - 2026-12-24
 
 ### Added

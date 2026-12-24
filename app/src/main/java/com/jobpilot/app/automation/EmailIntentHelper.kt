@@ -5,11 +5,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.jobpilot.app.automation.EmailRecipientValidator
 import java.io.File
 
 /**
  * Zero-OAuth fallback that opens a pre-filled draft (with optional PDF attachment via FileProvider)
  * directly in Gmail (if installed) or the system email chooser.
+ *
+ * Never opens a mailto/intent to a blocked job-board or generic role mailbox.
  */
 object EmailIntentHelper {
     private const val GMAIL_PACKAGE = "com.google.android.gm"
@@ -21,9 +24,14 @@ object EmailIntentHelper {
         body: String,
         pdfFile: File? = null
     ): Result<Unit> {
+        val cleanTo = to.trim()
+        if (cleanTo.isNotBlank() && EmailRecipientValidator.isBlocked(cleanTo)) {
+            return Result.failure(
+                IllegalArgumentException("Blocked recipient: '$cleanTo' is a job-board or generic role mailbox and cannot receive outreach.")
+            )
+        }
         return runCatching {
-            val recipients = to.trim()
-                .split(',', ';')
+            val recipients = cleanTo.split(',', ';')
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
                 .toTypedArray()

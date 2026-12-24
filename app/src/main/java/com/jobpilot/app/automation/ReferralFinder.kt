@@ -266,14 +266,6 @@ class ReferralFinder(
         return sourceRank + roleBonus
     }
 
-    private fun inferCompanyDomain(company: String): String {
-        val slug = company.lowercase(Locale.US)
-            .replace(Regex("\\b(inc|ltd|llc|pvt|private|limited|technologies|technology|corp|labs)\\b"), "")
-            .replace(Regex("[^a-z0-9]"), "")
-            .trim()
-        return if (slug.length >= 2) "$slug.com" else ""
-    }
-
     private fun searchHunterDomain(apiKey: String, domain: String, company: String): List<ReferralCandidate> {
         val url = "https://api.hunter.io/v2/domain-search?domain=$domain&api_key=$apiKey&limit=10"
         val req = Request.Builder().url(url).get().build()
@@ -579,6 +571,75 @@ class ReferralFinder(
                     java.net.InetAddress.getAllByName(clean).isNotEmpty()
                 }.getOrDefault(false)
             } else false
+        }
+
+        /**
+         * Derives a candidate company domain (slug.com) from a company name.
+         */
+        fun inferCompanyDomain(company: String): String {
+            val slug = company.lowercase(Locale.US)
+                .replace(Regex("\\b(inc|ltd|llc|pvt|private|limited|technologies|technology|corp|labs)\\b"), "")
+                .replace(Regex("[^a-z0-9]"), "")
+                .trim()
+            return if (slug.length >= 2) "$slug.com" else ""
+        }
+
+        /**
+         * Extracts a candidate company domain from a job posting URL.
+         * Handles direct company domains (careers.acmetech.io) and ATS board URLs
+         * (boards.greenhouse.io/acmetech/..., jobs.lever.co/acmetech/...).
+         * Never returns a job-board domain.
+         */
+        fun extractCompanyDomainFromUrl(jobUrl: String): String? {
+            if (jobUrl.isBlank()) return null
+            val host = runCatching { java.net.URL(jobUrl).host.removePrefix("www.") }.getOrNull() ?: return null
+            val lower = host.lowercase(Locale.US)
+            // Skip job-board / aggregator hosts
+            val jobBoardHosts = setOf(
+                "linkedin.com", "naukri.com", "indeed.com", "instahyre.com",
+                "wellfound.com", "unstop.com", "glassdoor.com", "internshala.com",
+                "monster.com", "foundit.in", "cutshort.io", "shiny.com"
+            )
+            if (lower in jobBoardHosts || lower.contains("linkedin.com") || lower.contains("indeed.com")) return null
+            // Direct company domain (e.g. careers.acmetech.io, hire.acmetech.com)
+            if (lower.contains(".") && !lower.contains("greenhouse.io") &&
+                !lower.contains("lever.co") && !lower.contains("ashbyhq.com") &&
+                !lower.contains("workday.com") && !lower.contains("greenhouse") &&
+                !lower.contains("lever") && !lower.contains("ashby")
+            ) {
+                val parts = lower.split(".")
+                if (parts.size >= 2) {
+                    return parts.takeLast(2).joinToString(".")
+                }
+            }
+            // ATS board URL: extract company slug from path
+            val path = runCatching { java.net.URL(jobUrl).path }.getOrNull().orEmpty()
+            val segments = path.split("/").filter { it.isNotBlank() }
+            val companySlug = segments.firstOrNull { seg ->
+                seg.lowercase(Locale.US) !in setOf("jobs", "job", "careers", "apply", "postings", "boards")
+            }
+            if (companySlug != null) {
+                return inferCompanyDomain(companySlug)
+            }
+            return null
+        }
+
+        /**
+         * Suggests company-domain email addresses (careers@, hr@, jobs@, talent@)
+         * verified via best-effort domain resolution. Results are explicitly unverified.
+         * Never suggests job-board domains.
+         */
+        fun suggestCompanyEmails(company: String, jobUrl: String): List<String> {
+            val suggested = mutableListOf<String>()
+            val domain = extractCompanyDomainFromUrl(jobUrl) ?: inferCompanyDomain(company)
+            if (domain.isBlank()) return suggested
+            listOf("careers", "hr", "jobs", "talent").forEach { prefix ->
+                val email = "$prefix@$domain"
+                if (domainResolves(domain)) {
+                    suggested.add(email)
+                }
+            }
+            return suggested
         }
 
         /**

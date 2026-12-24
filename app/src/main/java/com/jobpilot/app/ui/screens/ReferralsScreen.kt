@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +37,7 @@ import com.jobpilot.app.ui.components.CompanyMonogram
 import com.jobpilot.app.ui.components.EmptyStateCard
 import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
+import com.jobpilot.app.ui.components.SwipeToDeleteContainer
 import com.jobpilot.app.ui.theme.JobPilotTheme
 
 @Composable

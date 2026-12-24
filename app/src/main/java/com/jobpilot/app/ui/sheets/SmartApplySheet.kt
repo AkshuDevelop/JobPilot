@@ -53,7 +53,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.jobpilot.app.automation.EmailDraftBuilder
 import com.jobpilot.app.automation.PdfViewerHelper
+import com.jobpilot.app.automation.ReferralFinder
 import com.jobpilot.app.automation.ReferralSearchResult
+import com.jobpilot.app.automation.ResumeEntityLock
 import com.jobpilot.app.automation.SmartApplyAutofillHelper
 import com.jobpilot.app.automation.SmartApplyController
 import com.jobpilot.app.automation.SmartApplyWebView
@@ -68,8 +70,13 @@ import com.jobpilot.app.ui.components.SecondaryPillButton
 import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
 import com.jobpilot.app.ui.theme.JobPilotTheme
+import androidx.compose.material3.Button
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URLEncoder
+import java.util.Locale
 
 /**
  * Full-screen Dialog (NOT ModalBottomSheet) so vertical WebView scrolling is never stolen
@@ -97,14 +104,31 @@ fun SmartApplySheet(
     val scope = rememberCoroutineScope()
     val controller = remember { SmartApplyController() }
 
+    val titleCasedName = userDisplayName.toTitleCase()
+
+    val entityLock = remember(resumeProfileData) {
+        resumeProfileData?.let { resume ->
+            ResumeEntityLock.buildLock(resume = resume)
+        }
+    }
+
     val fallbackDraft = remember(job.id, applicantProfile, resumeProfileData, userDisplayName, userEmail) {
-        EmailDraftBuilder.buildColdApplicationEmail(
+        val (subject, body) = EmailDraftBuilder.buildColdApplicationEmail(
             job = job,
             resume = resumeProfileData,
             fallbackName = userDisplayName,
             fallbackEmail = userEmail,
             applicantProfile = applicantProfile
         )
+        // Issue 3: Enforce ResumeEntityLock on email drafts — fix misspelled project names,
+        // lock exact project titles from the Master Resume.
+        val lockedSubject = entityLock?.let { lock ->
+            ResumeEntityLock.autocorrectProperNouns(subject, lock.properNouns).first
+        } ?: subject
+        val lockedBody = entityLock?.let { lock ->
+            ResumeEntityLock.autocorrectProperNouns(body, lock.properNouns).first
+        } ?: body
+        lockedSubject to lockedBody
     }
 
     var selectedMode by remember { mutableIntStateOf(0) } // 0 = Fill Form, 1 = Send Email
@@ -120,6 +144,8 @@ fun SmartApplySheet(
     var bestContact by remember(job.id) { mutableStateOf<ReferralCandidate?>(null) }
     var isFindingContact by remember(job.id) { mutableStateOf(false) }
     var searchedContactsOnce by remember(job.id) { mutableStateOf(false) }
+    var suggestedEmail by remember(job.id) { mutableStateOf<String?>(null) }
+    var isFindingSuggestedEmail by remember(job.id) { mutableStateOf(false) }
 
     var emailTo by remember(job.id) {
         mutableStateOf(existingApplication?.emailTo?.ifBlank { job.contactEmail } ?: job.contactEmail)
@@ -145,6 +171,24 @@ fun SmartApplySheet(
                 }
             }
             isFindingContact = false
+        }
+    }
+
+    // Issue 2: When no real contact email found, suggest company-domain emails
+    // (careers@, hr@, jobs@, talent@) verified via domain resolution.
+    LaunchedEffect(selectedMode, job.id, bestContact, emailTo) {
+        val isReal = bestContact?.let { isRealNamedHuman(it) } ?: false
+        if (selectedMode == 1 && !isReal && emailTo.isBlank() && suggestedEmail == null &&
+            !isFindingSuggestedEmail
+        ) {
+            isFindingSuggestedEmail = true
+            val suggestions = withContext(Dispatchers.IO) {
+                ReferralFinder.suggestCompanyEmails(company = job.company, jobUrl = job.url)
+            }
+            if (suggestions.isNotEmpty()) {
+                suggestedEmail = suggestions.first()
+            }
+            isFindingSuggestedEmail = false
         }
     }
 
@@ -419,7 +463,7 @@ fun SmartApplySheet(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val fromLabel = listOf(userDisplayName, userEmail)
+                    val fromLabel = listOf(titleCasedName, userEmail)
                         .filter { it.isNotBlank() }
                         .joinToString(" · ")
                         .ifBlank { "Upload Master Resume or connect Gmail in Profile" }
@@ -447,7 +491,7 @@ fun SmartApplySheet(
                                 )
                             }
                         }
-                    } else if (bestContact != null) {
+                    } else if (bestContact != null && isRealNamedHuman(bestContact!!)) {
                         val contact = bestContact!!
                         ArchitecturalCard(
                             containerColor = colors.emeraldTint,
@@ -504,6 +548,128 @@ fun SmartApplySheet(
                                         }
                                     )
                                 }
+                                SecondaryPillButton(
+                                    text = "Copy DM",
+                                    leadingIcon = Icons.Outlined.Description,
+                                    onClick = {
+                                        val dmBody = EmailDraftBuilder.buildReferralEmail(
+                                            company = contact.company.ifBlank { job.company },
+                                            role = job.title,
+                                            personName = contact.name,
+                                            resume = resumeProfileData,
+                                            fallbackName = titleCasedName
+                                        ).second
+                                        // Copy to clipboard is handled by host via onStatusMessage;
+                                        // here we prefill the message field for easy copying.
+                                        emailBody = dmBody
+                                        selectedMode = 1
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    } else {
+                        // Issue 1: No real named human contact — label honestly, offer actions.
+                        val isReal = bestContact?.let { isRealNamedHuman(it) } ?: false
+                        if (bestContact != null && !isReal && emailTo.isBlank()) {
+                            // Don't show "No direct contact" if we already have a placeholder email set.
+                        }
+                        ArchitecturalCard(
+                            containerColor = colors.amberTint,
+                            borderColor = colors.amber.copy(alpha = 0.25f),
+                            contentPadding = 12.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No direct contact found yet",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.amber
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "No verified HR/recruiter contact for ${job.company.ifBlank { "this company" }}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 2
+                            )
+                            // Issue 2: Company-domain suggestion labeled as unverified.
+                            if (suggestedEmail != null) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "Suggested (unverified): ${suggestedEmail}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                                SecondaryPillButton(
+                                    text = "Use Suggested Email",
+                                    onClick = { emailTo = suggestedEmail!! },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (isFindingSuggestedEmail) {
+                                Spacer(Modifier.height(8.dp))
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = colors.cta
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SecondaryPillButton(
+                                    text = "Find HR Email",
+                                    onClick = {
+                                        scope.launch {
+                                            searchedContactsOnce = false
+                                            isFindingContact = true
+                                            val result = runCatching { onFindContacts(job) }.getOrNull()
+                                            bestContact = result?.candidates?.firstOrNull()
+                                            if (emailTo.isBlank()) {
+                                                val foundEmail = result?.candidates?.firstOrNull { it.email.contains("@") }?.email.orEmpty()
+                                                if (foundEmail.isNotBlank()) {
+                                                    emailTo = foundEmail
+                                                }
+                                            }
+                                            isFindingContact = false
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SecondaryPillButton(
+                                    text = "Search HR on LinkedIn",
+                                    leadingIcon = Icons.Outlined.OpenInNew,
+                                    onClick = {
+                                        val query = URLEncoder.encode(
+                                            "${job.company.ifBlank { "" }} HR recruiter \"talent acquisition\"",
+                                            java.nio.charset.StandardCharsets.UTF_8.name()
+                                        )
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Intent.ACTION_VIEW,
+                                                    Uri.parse("https://www.linkedin.com/search/results/people/?keywords=$query")
+                                                )
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SecondaryPillButton(
+                                    text = "Copy DM",
+                                    leadingIcon = Icons.Outlined.Description,
+                                    onClick = {
+                                        val dmBody = EmailDraftBuilder.buildReferralEmail(
+                                            company = job.company,
+                                            role = job.title,
+                                            personName = "",
+                                            resume = resumeProfileData,
+                                            fallbackName = titleCasedName
+                                        ).second
+                                        emailBody = dmBody
+                                        selectedMode = 1
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }
@@ -525,7 +691,7 @@ fun SmartApplySheet(
                     OutlinedTextField(
                         value = emailBody,
                         onValueChange = { emailBody = it },
-                        label = { Text("Message (written as ${userDisplayName.ifBlank { "you" }})") },
+                        label = { Text("Message (written as ${titleCasedName.ifBlank { "you" }})") },
                         minLines = 8,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -579,4 +745,40 @@ fun SmartApplySheet(
             }
         }
     }
+}
+
+/**
+ * Normalizes a display name to Title Case (e.g. "AKSHAT KUMAR" -> "Akshat Kumar").
+ */
+private fun String.toTitleCase(): String {
+    if (isBlank()) return this
+    return split(' ').joinToString(" ") { word ->
+        if (word.isBlank()) word
+        else word.substring(0, 1).uppercase(Locale.US) + word.substring(1).lowercase(Locale.US)
+    }
+}
+
+/**
+ * Returns true when [candidate] is a real named human worth labeling "BEST REFERRAL CONTACT":
+ * HR / People Ops / Recruiter / Talent Acquisition / Hiring Manager / peer SWE.
+ * Excludes generic placeholders like "Job Posting Contact", "Company Contact", "Team Member".
+ */
+private fun isRealNamedHuman(candidate: ReferralCandidate): Boolean {
+    val name = candidate.name.trim()
+    if (name.isBlank()) return false
+    val lowerName = name.lowercase(Locale.US)
+    if (lowerName in setOf("hiring contact", "unknown contact", "team member", "company contact")) {
+        return false
+    }
+    val title = "${candidate.title} ${candidate.snippet}".lowercase(Locale.US)
+    return title.contains("hr") ||
+        title.contains("recruiter") ||
+        title.contains("talent acquisition") ||
+        title.contains("people ops") ||
+        title.contains("people operations") ||
+        title.contains("hiring manager") ||
+        title.contains("engineer") ||
+        title.contains("developer") ||
+        title.contains("swe") ||
+        title.contains("android")
 }

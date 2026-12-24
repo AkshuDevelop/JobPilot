@@ -329,12 +329,20 @@ class JobPilotRepository(
      * Leaves the address blank instead of falling back to the portal email.
      */
     suspend fun purgeJobBoardEmails(): Int = withContext(Dispatchers.IO) {
-        val allJobs = jobDao.getAllJobs()
         var purged = 0
-        for (job in allJobs) {
+        // Blank cached job-board / generic role contact emails stored on jobs.
+        for (job in jobDao.getAllJobs()) {
             val email = job.contactEmail.trim()
             if (email.isNotBlank() && EmailRecipientValidator.isBlocked(email)) {
                 jobDao.update(job.copy(contactEmail = "", updatedAt = System.currentTimeMillis()))
+                purged++
+            }
+        }
+        // Blank cached job-board / generic role emails stored on pending referrals too.
+        for (referral in referralDao.getAllReferrals()) {
+            val email = referral.contactEmail.trim()
+            if (email.isNotBlank() && EmailRecipientValidator.isBlocked(email)) {
+                referralDao.update(referral.copy(contactEmail = ""))
                 purged++
             }
         }

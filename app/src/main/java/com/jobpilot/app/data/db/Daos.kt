@@ -133,6 +133,9 @@ interface ReferralDao {
     @Query("SELECT * FROM referrals WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ReferralEntity?
 
+    @Query("SELECT * FROM referrals ORDER BY createdAt DESC")
+    suspend fun getAllReferrals(): List<ReferralEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(referral: ReferralEntity): Long
 
