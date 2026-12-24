@@ -2,6 +2,12 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.18.0] - 2026-12-24
+
+### Added
+- **Swipe-to-Delete + Bulk Delete**: Reusable `SwipeToDeleteContainer` (red gradient #D9383A→#9E1B1E, white trash icon, "Delete" label, haptic tick, Undo snackbar) wired identically into Home, Applications, and Referrals. Long-press-free "Select" mode with per-item tap toggle, "Select All"/"Deselect All", "Delete (N)" and "Done", plus bulk Undo. Works on both Applications and Referrals.
+- **Start of v0.18.0 UI hardening** — all filter cards use uniform 16.dp cards/gutters, 12.dp gap, 8.dp chip spacing.
+
 ## [0.17.0] - 2026-12-24
 
 ### Added

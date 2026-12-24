@@ -164,6 +164,7 @@ fun JobPilotApp(container: AppContainer) {
     var reviewReferral by remember { mutableStateOf<ReferralEntity?>(null) }
     var recentlyDeletedJobs by remember { mutableStateOf<List<JobEntity>>(emptyList()) }
     var recentlyDeletedApps by remember { mutableStateOf<List<ApplicationEntity>>(emptyList()) }
+    var recentlyDeletedReferrals by remember { mutableStateOf<List<ReferralEntity>>(emptyList()) }
 
     val showToast: (String) -> Unit = { msg ->
         scope.launch {
@@ -189,6 +190,17 @@ fun JobPilotApp(container: AppContainer) {
             scope.launch {
                 container.repository.restoreApplication(last)
                 showToast("Restored application")
+            }
+        }
+    }
+
+    val restoreLastReferral: () -> Unit = {
+        val last = recentlyDeletedReferrals.lastOrNull()
+        if (last != null) {
+            recentlyDeletedReferrals = recentlyDeletedReferrals.dropLast(1)
+            scope.launch {
+                container.repository.upsertReferral(last)
+                showToast("Restored referral")
             }
         }
     }
@@ -604,6 +616,26 @@ fun JobPilotApp(container: AppContainer) {
                                 }
                             }
                         },
+                        onDeleteSelectedApplications = { apps ->
+                            scope.launch {
+                                val appEntities = apps.mapNotNull { it.application }
+                                recentlyDeletedApps = recentlyDeletedApps + appEntities
+                                for (app in appEntities) {
+                                    container.repository.deleteApplication(app.id)
+                                }
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "Removed ${apps.size} application(s)",
+                                    actionLabel = "Undo",
+                                    duration = SnackbarDuration.Long
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    for (app in appEntities.reversed()) {
+                                        container.repository.restoreApplication(app)
+                                    }
+                                    showToast("Restored ${apps.size} application(s)")
+                                }
+                            }
+                        },
                         onRestoreLastDeleted = restoreLastApplication,
                         onGoHome = { selectedTab = AppTab.HOME }
                     )
@@ -611,7 +643,42 @@ fun JobPilotApp(container: AppContainer) {
                     AppTab.REFERRALS -> ReferralsScreen(
                         referrals = referrals,
                         stats = stats,
-                        onOpenReview = { ref -> reviewReferral = ref }
+                        canRestoreDeleted = recentlyDeletedReferrals.isNotEmpty(),
+                        onOpenReview = { ref -> reviewReferral = ref },
+                        onDeleteReferral = { referral ->
+                            scope.launch {
+                                recentlyDeletedReferrals = recentlyDeletedReferrals + referral
+                                container.repository.deleteReferral(referral.id)
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "Removed ${referral.personName.ifBlank { referral.company }}",
+                                    actionLabel = "Undo",
+                                    duration = SnackbarDuration.Long
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    restoreLastReferral()
+                                }
+                            }
+                        },
+                        onDeleteSelectedReferrals = { referrals ->
+                            scope.launch {
+                                recentlyDeletedReferrals = recentlyDeletedReferrals + referrals
+                                for (r in referrals) {
+                                    container.repository.deleteReferral(r.id)
+                                }
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "Removed ${referrals.size} referral(s)",
+                                    actionLabel = "Undo",
+                                    duration = SnackbarDuration.Long
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    for (r in referrals.reversed()) {
+                                        container.repository.upsertReferral(r)
+                                    }
+                                    showToast("Restored ${referrals.size} referral(s)")
+                                }
+                            }
+                        },
+                        onRestoreLastDeleted = restoreLastReferral
                     )
 
                     AppTab.PROFILE -> ProfileScreen(

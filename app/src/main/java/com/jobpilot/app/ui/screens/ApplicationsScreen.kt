@@ -1,8 +1,10 @@
 package com.jobpilot.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -48,6 +51,8 @@ import com.jobpilot.app.ui.components.CompanyMonogram
 import com.jobpilot.app.ui.components.EmptyStateAction
 import com.jobpilot.app.ui.components.EmptyStateCard
 import com.jobpilot.app.ui.components.MatchScorePill
+import com.jobpilot.app.ui.components.PrimaryPillButton
+import com.jobpilot.app.ui.components.SecondaryPillButton
 import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
 import com.jobpilot.app.ui.components.SwipeToDeleteContainer
@@ -67,6 +72,7 @@ fun ApplicationsScreen(
     onOpenSmartApply: (JobWithApplication) -> Unit,
     onMoveStage: (JobWithApplication, JobStage) -> Unit,
     onDeleteApplication: (JobWithApplication) -> Unit,
+    onDeleteSelectedApplications: (List<JobWithApplication>) -> Unit,
     onRestoreLastDeleted: () -> Unit,
     onGoHome: () -> Unit,
     modifier: Modifier = Modifier
@@ -93,6 +99,10 @@ fun ApplicationsScreen(
         withApplications.filter { it.application?.stage == activeStage.name }
     }
     val quotaRemaining = (stats.dailyEmailCap - stats.emailsSentToday).coerceAtLeast(0)
+
+    var isMultiSelect by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    val selectedCount = selectedIds.size
 
     LazyColumn(
         modifier = modifier
@@ -163,6 +173,57 @@ fun ApplicationsScreen(
                     selectedIndex = selectedSegment,
                     onSelect = { selectedSegment = it }
                 )
+                if (isMultiSelect) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "$selectedCount selected",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        SecondaryPillButton(
+                            text = if (selectedIds.size == visibleItems.size && visibleItems.isNotEmpty()) "Deselect All" else "Select All",
+                            onClick = {
+                                if (selectedIds.size == visibleItems.size && visibleItems.isNotEmpty()) {
+                                    selectedIds = emptySet()
+                                } else {
+                                    selectedIds = visibleItems.map { it.application?.id }.filterNotNull().toSet()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        PrimaryPillButton(
+                            text = "Delete ($selectedCount)",
+                            onClick = {
+                                val toDelete = visibleItems.filter { it.application?.id in selectedIds }
+                                onDeleteSelectedApplications(toDelete)
+                                selectedIds = emptySet()
+                                isMultiSelect = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SecondaryPillButton(
+                            text = "Done",
+                            onClick = {
+                                selectedIds = emptySet()
+                                isMultiSelect = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                    SecondaryPillButton(
+                        text = "Select",
+                        onClick = { isMultiSelect = true },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
@@ -196,6 +257,7 @@ fun ApplicationsScreen(
                 items = visibleItems,
                 key = { it.application?.id ?: it.job.id }
             ) { item ->
+                val isSelected = item.application?.id in selectedIds
                 SwipeToDeleteContainer(
                     onDelete = { onDeleteApplication(item) }
                 ) {
@@ -205,7 +267,15 @@ fun ApplicationsScreen(
                         onPreviewPdf = { onPreviewPdf(item) },
                         onSendEmail = { onSendEmail(item) },
                         onOpenSmartApply = { onOpenSmartApply(item) },
-                        onMoveStage = { stage -> onMoveStage(item, stage) }
+                        onMoveStage = { stage -> onMoveStage(item, stage) },
+                        isSelected = isSelected,
+                        onClick = {
+                            if (isMultiSelect) {
+                                selectedIds = if (isSelected) selectedIds - (item.application?.id ?: -1L) else selectedIds + (item.application?.id ?: -1L)
+                            } else {
+                                // handled by ApplicationCard internal open review
+                            }
+                        }
                     )
                 }
             }
@@ -220,7 +290,9 @@ private fun ApplicationCard(
     onPreviewPdf: () -> Unit,
     onSendEmail: () -> Unit,
     onOpenSmartApply: () -> Unit,
-    onMoveStage: (JobStage) -> Unit
+    onMoveStage: (JobStage) -> Unit,
+    isSelected: Boolean = false,
+    onClick: () -> Unit = {}
 ) {
     val colors = JobPilotTheme.colors
     val context = LocalContext.current
@@ -230,7 +302,10 @@ private fun ApplicationCard(
     var stageMenuOpen by remember { mutableStateOf(false) }
 
     ArchitecturalCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isSelected) Modifier.border(2.dp, colors.cta, RoundedCornerShape(16.dp)) else Modifier)
+            .clickable(onClick = onClick),
         contentPadding = 16.dp
     ) {
         Row(

@@ -1,7 +1,9 @@
 package com.jobpilot.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -39,6 +42,8 @@ import com.jobpilot.app.data.model.ReferralStatus
 import com.jobpilot.app.ui.components.ArchitecturalCard
 import com.jobpilot.app.ui.components.CompanyMonogram
 import com.jobpilot.app.ui.components.EmptyStateCard
+import com.jobpilot.app.ui.components.PrimaryPillButton
+import com.jobpilot.app.ui.components.SecondaryPillButton
 import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
 import com.jobpilot.app.ui.components.SwipeToDeleteContainer
@@ -49,6 +54,10 @@ fun ReferralsScreen(
     referrals: List<ReferralEntity>,
     stats: DashboardStats,
     onOpenReview: (ReferralEntity) -> Unit,
+    onDeleteReferral: (ReferralEntity) -> Unit,
+    onDeleteSelectedReferrals: (List<ReferralEntity>) -> Unit,
+    onRestoreLastDeleted: () -> Unit,
+    canRestoreDeleted: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = JobPilotTheme.colors
@@ -67,6 +76,13 @@ fun ReferralsScreen(
         referrals.filter { it.status == activeStatus.name }
     }
     val quotaRemaining = (stats.dailyEmailCap - stats.emailsSentToday).coerceAtLeast(0)
+    var recentlyDeletedReferrals by remember { mutableStateOf<List<ReferralEntity>>(emptyList()) }
+
+    val canRestore = canRestoreDeleted || recentlyDeletedReferrals.isNotEmpty()
+
+    var isMultiSelect by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    val selectedCount = selectedIds.size
 
     LazyColumn(
         modifier = modifier
@@ -113,6 +129,15 @@ fun ReferralsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
+                    if (canRestore) {
+                        Spacer(Modifier.height(8.dp))
+                        StatusPill(
+                            text = "Restore Last",
+                            containerColor = colors.emeraldTint,
+                            contentColor = colors.emerald,
+                            modifier = Modifier.clickable(onClick = onRestoreLastDeleted)
+                        )
+                    }
                 }
                 Spacer(Modifier.height(14.dp))
                 SegmentedPillControl(
@@ -120,6 +145,57 @@ fun ReferralsScreen(
                     selectedIndex = selectedSegment,
                     onSelect = { selectedSegment = it }
                 )
+                if (isMultiSelect) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "$selectedCount selected",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        SecondaryPillButton(
+                            text = if (selectedIds.size == visible.size && visible.isNotEmpty()) "Deselect All" else "Select All",
+                            onClick = {
+                                if (selectedIds.size == visible.size && visible.isNotEmpty()) {
+                                    selectedIds = emptySet()
+                                } else {
+                                    selectedIds = visible.map { it.id }.toSet()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        PrimaryPillButton(
+                            text = "Delete ($selectedCount)",
+                            onClick = {
+                                val toDelete = visible.filter { it.id in selectedIds }
+                                onDeleteSelectedReferrals(toDelete)
+                                selectedIds = emptySet()
+                                isMultiSelect = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SecondaryPillButton(
+                            text = "Done",
+                            onClick = {
+                                selectedIds = emptySet()
+                                isMultiSelect = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                    SecondaryPillButton(
+                        text = "Select",
+                        onClick = { isMultiSelect = true },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
@@ -145,10 +221,22 @@ fun ReferralsScreen(
                 items = visible,
                 key = { it.id }
             ) { referral ->
-                ReferralCard(
-                    referral = referral,
-                    onClick = { onOpenReview(referral) }
-                )
+                val isSelected = referral.id in selectedIds
+                SwipeToDeleteContainer(
+                    onDelete = { onDeleteReferral(referral) }
+                ) {
+                    ReferralCard(
+                        referral = referral,
+                        isSelected = isSelected,
+                        onClick = {
+                            if (isMultiSelect) {
+                                selectedIds = if (isSelected) selectedIds - referral.id else selectedIds + referral.id
+                            } else {
+                                onOpenReview(referral)
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -157,7 +245,8 @@ fun ReferralsScreen(
 @Composable
 private fun ReferralCard(
     referral: ReferralEntity,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    isSelected: Boolean = false
 ) {
     val colors = JobPilotTheme.colors
     val status = runCatching { ReferralStatus.valueOf(referral.status) }.getOrDefault(ReferralStatus.PENDING)
