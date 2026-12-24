@@ -678,7 +678,9 @@ fun JobPilotApp(container: AppContainer) {
                                 }
                             }
                         },
-                        onRestoreLastDeleted = restoreLastReferral
+                        onRestoreLastDeleted = restoreLastReferral,
+                        onStatusMessage = { msg -> showToast(msg) },
+                        context = LocalContext.current
                     )
 
                     AppTab.PROFILE -> ProfileScreen(
@@ -800,6 +802,8 @@ fun JobPilotApp(container: AppContainer) {
                         jobContactName = targetJob.contactName
                     )
                 },
+                aiRouter = container.aiRouter,
+                json = container.json,
                 onSendViaGmailApi = { updatedApp ->
                     sendingApplicationId = updatedApp.id
                     scope.launch {

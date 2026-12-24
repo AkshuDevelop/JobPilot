@@ -769,6 +769,13 @@ private fun JobDiscoveryCard(
                     contentColor = colors.emerald
                 )
             }
+            if (JobValidityChecker.isGhostJob(job.createdAt)) {
+                StatusPill(
+                    text = "Ghost job (>21d)",
+                    containerColor = colors.tile,
+                    contentColor = colors.textSecondary
+                )
+            }
             if (job.source.isNotBlank()) {
                 StatusPill(
                     text = job.source,

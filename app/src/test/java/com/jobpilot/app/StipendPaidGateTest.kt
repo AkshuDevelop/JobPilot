@@ -4,6 +4,7 @@ import com.jobpilot.app.data.model.DiscoveredJob
 import com.jobpilot.app.data.model.JobValidityChecker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -71,5 +72,42 @@ class StipendPaidGateTest {
         }
         assertEquals(1, kept.size)
         assertEquals("Android Intern", kept.first().title)
+    }
+
+    @Test
+    fun isFreshPosted_flagsRolesPostedWithin24Hours() {
+        val now = System.currentTimeMillis()
+        assertTrue("fresh role (now) is fresh", JobValidityChecker.isFreshPosted(now, now))
+        assertTrue("fresh role (23h ago) is fresh", JobValidityChecker.isFreshPosted(now - 23L * 60 * 60 * 1000, now))
+        assertTrue("fresh role (exactly 24h ago) is fresh", JobValidityChecker.isFreshPosted(now - 24L * 60 * 60 * 1000 + 1, now))
+        assertFalse("stale role (24h ago minus 1ms) is not fresh", JobValidityChecker.isFreshPosted(now - 24L * 60 * 60 * 1000 - 1, now))
+        assertFalse("zero timestamp is not fresh", JobValidityChecker.isFreshPosted(0, now))
+    }
+
+    @Test
+    fun isGhostJob_flagsRolesOlderThan21Days() {
+        val now = System.currentTimeMillis()
+        assertTrue("ghost job (22 days ago) is ghost", JobValidityChecker.isGhostJob(now - 22L * 24 * 60 * 60 * 1000, now))
+        assertTrue("ghost job (exactly 21 days ago + 1ms) is ghost", JobValidityChecker.isGhostJob(now - 21L * 24 * 60 * 60 * 1000 - 1, now))
+        assertFalse("fresh job (21 days ago exactly) is not ghost", JobValidityChecker.isGhostJob(now - 21L * 24 * 60 * 60 * 1000, now))
+        assertFalse("fresh job (now) is not ghost", JobValidityChecker.isGhostJob(now, now))
+        assertFalse("zero timestamp is not ghost", JobValidityChecker.isGhostJob(0, now))
+    }
+
+    @Test
+    fun flagAssignmentTrapAndCourseFee_detectsTrapsAndScams() {
+        // Assignment traps
+        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Complete a sample work assignment")?.contains("assignment") == true)
+        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Home assignment required")?.contains("assignment") == true)
+        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Coding test before interview")?.contains("assignment") == true)
+        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Unpaid trial work")?.contains("assignment") == true)
+
+        // Course fee scams
+        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Course fee of ₹5000 required")?.contains("fee") == true)
+        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Training fee applicable")?.contains("fee") == true)
+        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Placement fee to join")?.contains("fee") == true)
+
+        // Clean jobs return null
+        assertNull("clean job returns null", JobValidityChecker.flagAssignmentTrapAndCourseFee("Android Intern", "Build mobile apps with Kotlin"))
     }
 }

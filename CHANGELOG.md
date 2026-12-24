@@ -2,7 +2,13 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
-## [0.19.0] - 2026-12-24
+## [0.20.0] - 2026-12-24
+
+### Added
+- **Ghost-Job & Scam Guard (Area 8b)**: `JobValidityChecker.isGhostJob()` flags roles >21 days stale; `flagAssignmentTrapAndCourseFee()` detects unpaid assignment traps and course-fee/commission scams; ghost job badge shown on Home cards.
+- **Hook-Proof-Ask Emails (Area 8c)**: `EmailDraftBuilder.buildHookProofAskEmail()` generates ultra-short cold outreach (<150 words, subject <50 chars); `buildFollowUpEmail()` generates Day 5-7 / Day 14 follow-up drafts; Referrals cards show follow-up due badges and 1-tap "Copy LinkedIn DM" button.
+- **Score >= 80 notifications**: New job notifications now only fire for high-match roles (score >= 80).
+- **Freshness badge (<=24h)**: Newly discovered roles show a "Fresh <24h" pill on Home cards (from v0.19.0).
 
 ### Added
 - **Ask Job Markdown & Tone**: Assistant replies render via Compose [AnnotatedString] with **bold**, *italic*, `code`, [links](url) and • bullets instead of raw markdown characters.

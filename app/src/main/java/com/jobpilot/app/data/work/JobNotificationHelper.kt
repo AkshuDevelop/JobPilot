@@ -46,7 +46,9 @@ object JobNotificationHelper {
     }
 
     fun notifyNewJobs(context: Context, newJobs: List<JobEntity>) {
-        if (newJobs.isEmpty()) return
+        // Score >= 80 only: only notify about high-match jobs
+        val highScoreJobs = newJobs.filter { it.matchScore >= 80 }
+        if (highScoreJobs.isEmpty()) return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -58,7 +60,7 @@ object JobNotificationHelper {
 
         ensureChannel(context)
 
-        val sorted = newJobs.sortedWith(
+        val sorted = highScoreJobs.sortedWith(
             compareByDescending<JobEntity> {
                 it.validityStatus.equals(JobValidityStatus.VERIFIED.name, ignoreCase = true)
             }.thenByDescending { it.matchScore }

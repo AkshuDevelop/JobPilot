@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import java.util.Locale
 
 @Serializable
 data class AgentAction(
@@ -49,13 +50,16 @@ class SmartApplyAgent(
         resume: ResumeProfileData?,
         maxSteps: Int = 10,
         onStep: (AgentStepEvent) -> Unit,
-        shouldStop: () -> Boolean
+        shouldStop: () -> Boolean,
+        platform: SmartApplyPlaybook.Platform? = null
     ): AgentResult {
         val safeMax = maxSteps.coerceIn(1, 15)
         val history = mutableListOf<String>()
         val clickSignatures = mutableListOf<String>()
         var totalActions = 0
         var lastUrl = ""
+        // Platform-specific AI guidance injected into every step prompt.
+        val platformHint = SmartApplyPlaybook.systemPromptFor(job.url)
 
         val realName = EmailDraftBuilder.resolveRealName(
             resume = resume,
@@ -86,7 +90,8 @@ class SmartApplyAgent(
                 profile = profile,
                 resume = resume,
                 realName = realName,
-                history = history.takeLast(8)
+                history = history.takeLast(8),
+                platformHint = platformHint
             )
 
             val rawResponse = aiRouter.generateJsonCompletion(
@@ -113,7 +118,8 @@ class SmartApplyAgent(
                     return AgentResult(false, msg, step, totalActions)
                 }
 
-                when (action.type.lowercase()) {
+                val actionType = SmartApplyPlaybook.normalizeActionType(action.type)
+                when (actionType) {
                     "done" -> {
                         val msg = action.reason.ifBlank { "Application flow completed." }
                         onStep(AgentStepEvent(step, safeMax, "done", msg, finished = true))
@@ -134,7 +140,7 @@ class SmartApplyAgent(
                             return AgentResult(false, msg, step, totalActions)
                         }
                         clickSignatures += sig
-                        val ok = controller.executeAgentAction(action)
+                        val ok = controller.executeAgentAction(action.copy(type = actionType))
                         totalActions++
                         val detail = action.reason.ifBlank { "Clicked element #${action.idx}" }
                         history += "step $step: click(${action.idx}) -> ${if (ok) "ok" else "miss"} ($detail)"
@@ -143,18 +149,18 @@ class SmartApplyAgent(
                     }
 
                     "fill", "select_option", "attach_pdf" -> {
-                        val ok = controller.executeAgentAction(action)
+                        val ok = controller.executeAgentAction(action.copy(type = actionType))
                         totalActions++
                         val detail = action.reason.ifBlank {
-                            when (action.type.lowercase()) {
+                            when (actionType) {
                                 "fill" -> "Filled #${action.idx}"
                                 "select_option" -> "Selected '${action.value}' on #${action.idx}"
                                 else -> "Attached tailored PDF"
                             }
                         }
-                        history += "step $step: ${action.type}(${action.idx}, '${action.value.take(30)}') -> ${if (ok) "ok" else "miss"}"
-                        onStep(AgentStepEvent(step, safeMax, action.type.lowercase(), detail))
-                        delay(if (action.type.equals("select_option", ignoreCase = true)) 450L else 200L)
+                        history += "step $step: $actionType(${action.idx}, '${action.value.take(30)}') -> ${if (ok) "ok" else "miss"}"
+                        onStep(AgentStepEvent(step, safeMax, actionType, detail))
+                        delay(if (actionType.equals("select_option", ignoreCase = true)) 450L else 200L)
                     }
                 }
             }
@@ -173,10 +179,13 @@ class SmartApplyAgent(
         profile: ApplicantProfile,
         resume: ResumeProfileData?,
         realName: String,
-        history: List<String>
+        history: List<String>,
+        platformHint: String = ""
     ): String = buildString {
         appendLine("Step $step of $maxSteps. Decide the next ordered actions for applying to:")
         appendLine("Job: ${job.title} @ ${job.company} (${job.location})")
+        appendLine("Portal: ${job.source}")
+        appendLine(platformHint.takeIf { it.isNotBlank() }.orEmpty())
         appendLine()
         appendLine("=== CANDIDATE PROFILE (TRUTHFUL FACTS ONLY) ===")
         appendLine("Full Name: $realName")

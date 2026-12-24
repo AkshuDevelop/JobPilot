@@ -282,4 +282,87 @@ object EmailDraftBuilder {
         "will", "have", "has", "was", "were", "can", "into", "about", "team", "role", "work",
         "using", "built", "build", "make", "intern", "developer", "engineer", "software"
     )
+
+    /**
+     * Hook-Proof-Ask email: ultra-short cold outreach (<150 words body, subject <50 chars)
+     * designed to get a reply, not a rejection. One sentence hook, one project proof, one ask.
+     */
+    fun buildHookProofAskEmail(
+        job: JobEntity,
+        resume: ResumeProfileData?,
+        fallbackName: String,
+        fallbackEmail: String,
+        applicantProfile: ApplicantProfile? = null
+    ): Pair<String, String> {
+        val realName = resolveRealName(resume, fallbackName, fallbackEmail, applicantProfile)
+        val role = job.title.trim().ifBlank { "this role" }
+        val company = job.company.trim().ifBlank { "your team" }
+        val greetingName = job.contactName.trim().takeIf {
+            it.isNotBlank() && !it.equals("Hiring Contact", ignoreCase = true)
+        }?.substringBefore(" ")
+        val greeting = if (!greetingName.isNullOrBlank()) "Hi $greetingName," else "Hi $company team,"
+
+        val matchedProjects = selectTopMatchingProjects(job, resume, limit = 1)
+        val projLine = if (matchedProjects.isNotEmpty()) {
+            val proj = matchedProjects.first()
+            val stack = if (proj.techStack.isNotBlank()) " using ${proj.techStack}" else ""
+            "I built ${proj.title}${stack} — ${proj.bullets.firstOrNull { it.isNotBlank() }?.trim()?.trimEnd('.') ?: ""}."
+        } else {
+            "I build hands-on software and ship production features."
+        }
+
+        val subject = "Quick question: $role"
+        val body = buildString {
+            appendLine(greeting)
+            appendLine()
+            append("I saw the $role opening at $company and wanted to introduce myself briefly. ")
+            appendLine(projLine)
+            appendLine()
+            append("I’d love to chat for 10 minutes about how I can help your team. Are you open to a brief call this week?")
+            appendLine()
+            appendLine("Thanks,")
+            append(realName)
+        }.trim()
+
+        return subject to body
+    }
+
+    /**
+     * Follow-up email for Day 5-7 / Day 14 after an application was sent.
+     * Short, polite, no pressure.
+     */
+    fun buildFollowUpEmail(
+        job: JobEntity,
+        resume: ResumeProfileData?,
+        fallbackName: String,
+        fallbackEmail: String,
+        applicantProfile: ApplicantProfile? = null,
+        daysSinceApplied: Int
+    ): Pair<String, String> {
+        val realName = resolveRealName(resume, fallbackName, fallbackEmail, applicantProfile)
+        val role = job.title.trim().ifBlank { "this role" }
+        val company = job.company.trim().ifBlank { "your team" }
+        val greetingName = job.contactName.trim().takeIf {
+            it.isNotBlank() && !it.equals("Hiring Contact", ignoreCase = true)
+        }?.substringBefore(" ")
+        val greeting = if (!greetingName.isNullOrBlank()) "Hi $greetingName," else "Hi $company team,"
+        val dayPhrase = when {
+            daysSinceApplied <= 7 -> "a few days ago"
+            else -> "a couple of weeks ago"
+        }
+
+        val subject = "Following up: $role at $company"
+        val body = buildString {
+            appendLine(greeting)
+            appendLine()
+            append("I applied for the $role at $company $dayPhrase and wanted to follow up briefly. ")
+            appendLine("I’m still very interested and would welcome the chance to discuss how I can contribute. ")
+            appendLine("No rush — just let me know if there’s any additional info I can share.")
+            appendLine()
+            appendLine("Thanks,")
+            append(realName)
+        }.trim()
+
+        return subject to body
+    }
 }

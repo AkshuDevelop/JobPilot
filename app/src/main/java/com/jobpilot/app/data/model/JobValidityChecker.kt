@@ -100,6 +100,41 @@ object JobValidityChecker {
         return postedAtMillis > 0 && (now - postedAtMillis) <= 24 * 60 * 60 * 1000
     }
 
+    /**
+     * True when the posting is stale / ghost: older than 21 days with no recent activity.
+     * Ghost jobs are listings that stay up long after the role is filled or cancelled.
+     * [now] is injectable for deterministic unit tests.
+     */
+    fun isGhostJob(postedAtMillis: Long, now: Long = System.currentTimeMillis()): Boolean {
+        return postedAtMillis > 0 && (now - postedAtMillis) > 21L * 24 * 60 * 60 * 1000
+    }
+
+    private val ASSIGNMENT_TRAP_KEYWORDS = listOf(
+        "assignment", "test task", "sample work", "trial work", "take home",
+        "home assignment", "coding test", "technical test", "skill test",
+        "free work", "spec work", "unpaid assignment", "pilot project"
+    )
+
+    private val COURSE_FEE_KEYWORDS = listOf(
+        "course fee", "training fee", "certification fee", "placement fee",
+        "enrollment fee", "join fee", "registration fee", "processing fee"
+    )
+
+    /**
+     * Pure gate flagging unpaid assignment traps and course-fee/commission scams
+     * before AI scoring. Returns the reason string when flagged, null when clean.
+     */
+    fun flagAssignmentTrapAndCourseFee(title: String, description: String): String? {
+        val combined = "$title\n$description".lowercase(Locale.US)
+        if (ASSIGNMENT_TRAP_KEYWORDS.any { kw -> kw in combined }) {
+            return "Unpaid assignment trap detected"
+        }
+        if (COURSE_FEE_KEYWORDS.any { kw -> kw in combined }) {
+            return "Course / training fee scam detected"
+        }
+        return null
+    }
+
     private val STIPEND_AMOUNT_REGEX = Regex(
         """(?:₹|rs\.?|inr|rupees?)\s*(\d{1,3}(?:,\d{3})*|\d{2,6})(?!\d)(?!\s*k)\s*(?:per\s*month|/month|/mo|monthly|stipend|pm)?""",
         RegexOption.IGNORE_CASE

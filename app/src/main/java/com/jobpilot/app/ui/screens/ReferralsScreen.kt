@@ -30,12 +30,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jobpilot.app.automation.EmailDraftBuilder
 import com.jobpilot.app.data.db.ReferralEntity
 import com.jobpilot.app.data.model.DashboardStats
 import com.jobpilot.app.data.model.ReferralStatus
@@ -48,6 +51,7 @@ import com.jobpilot.app.ui.components.SegmentedPillControl
 import com.jobpilot.app.ui.components.StatusPill
 import com.jobpilot.app.ui.components.SwipeToDeleteContainer
 import com.jobpilot.app.ui.theme.JobPilotTheme
+import androidx.compose.material.icons.outlined.ContentCopy
 
 @Composable
 fun ReferralsScreen(
@@ -58,6 +62,8 @@ fun ReferralsScreen(
     onDeleteSelectedReferrals: (List<ReferralEntity>) -> Unit,
     onRestoreLastDeleted: () -> Unit,
     canRestoreDeleted: Boolean = false,
+    onStatusMessage: (String) -> Unit = {},
+    context: Context,
     modifier: Modifier = Modifier
 ) {
     val colors = JobPilotTheme.colors
@@ -228,13 +234,15 @@ fun ReferralsScreen(
                     ReferralCard(
                         referral = referral,
                         isSelected = isSelected,
+                        context = context,
                         onClick = {
                             if (isMultiSelect) {
                                 selectedIds = if (isSelected) selectedIds - referral.id else selectedIds + referral.id
                             } else {
                                 onOpenReview(referral)
                             }
-                        }
+                        },
+                        onStatusMessage = onStatusMessage
                     )
                 }
             }
@@ -246,7 +254,9 @@ fun ReferralsScreen(
 private fun ReferralCard(
     referral: ReferralEntity,
     onClick: () -> Unit,
-    isSelected: Boolean = false
+    isSelected: Boolean = false,
+    context: Context,
+    onStatusMessage: (String) -> Unit = {}
 ) {
     val colors = JobPilotTheme.colors
     val status = runCatching { ReferralStatus.valueOf(referral.status) }.getOrDefault(ReferralStatus.PENDING)
@@ -387,6 +397,40 @@ private fun ReferralCard(
             color = colors.textSecondary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
+        )
+
+        // Follow-up due badge: Day 5-7 or Day 14 after sending
+        val sentAt = referral.sentAt ?: 0L
+        val now = System.currentTimeMillis()
+        val daysSinceSent = if (sentAt > 0) (now - sentAt) / (24 * 60 * 60 * 1000) else 0L
+        val isFollowUpDue = daysSinceSent >= 5 && daysSinceSent <= 14 && referral.status == ReferralStatus.SENT.name
+        if (isFollowUpDue) {
+            Spacer(Modifier.height(8.dp))
+            StatusPill(
+                text = "Follow Up Due (Day $daysSinceSent)",
+                containerColor = colors.amberTint,
+                contentColor = colors.amber
+            )
+        }
+
+        // 1-tap Copy LinkedIn DM button
+        Spacer(Modifier.height(8.dp))
+        SecondaryPillButton(
+            text = "Copy LinkedIn DM",
+            leadingIcon = Icons.Outlined.ContentCopy,
+            onClick = {
+                val dmBody = EmailDraftBuilder.buildReferralEmail(
+                    company = referral.company,
+                    role = referral.role,
+                    personName = referral.personName,
+                    resume = null,
+                    fallbackName = ""
+                ).second
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Referral DM", dmBody))
+                onStatusMessage("DM copied to clipboard")
+            },
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

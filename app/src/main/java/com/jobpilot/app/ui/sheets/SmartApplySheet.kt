@@ -27,6 +27,8 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,7 +59,10 @@ import com.jobpilot.app.automation.ReferralFinder
 import com.jobpilot.app.automation.ReferralSearchResult
 import com.jobpilot.app.automation.ResumeEntityLock
 import com.jobpilot.app.automation.SmartApplyAutofillHelper
+import com.jobpilot.app.automation.AiRouter
+import com.jobpilot.app.automation.SmartApplyAgent
 import com.jobpilot.app.automation.SmartApplyController
+import com.jobpilot.app.automation.SmartApplyPlaybook
 import com.jobpilot.app.automation.SmartApplyWebView
 import com.jobpilot.app.data.db.ApplicationEntity
 import com.jobpilot.app.data.db.JobEntity
@@ -74,6 +79,7 @@ import androidx.compose.material3.Button
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
@@ -97,7 +103,9 @@ fun SmartApplySheet(
     onFindContacts: suspend (JobEntity) -> ReferralSearchResult,
     onSendViaGmailApi: (ApplicationEntity) -> Unit,
     onOpenInGmailApp: (to: String, subject: String, body: String, pdfFile: File?) -> Unit,
-    onStatusMessage: (String) -> Unit
+    onStatusMessage: (String) -> Unit,
+    aiRouter: AiRouter,
+    json: Json
 ) {
     val colors = JobPilotTheme.colors
     val context = LocalContext.current
@@ -146,6 +154,15 @@ fun SmartApplySheet(
     var searchedContactsOnce by remember(job.id) { mutableStateOf(false) }
     var suggestedEmail by remember(job.id) { mutableStateOf<String?>(null) }
     var isFindingSuggestedEmail by remember(job.id) { mutableStateOf(false) }
+
+    // Agentic Smart Apply step tracking (bottom step/pause pill)
+    var agentStep by remember { mutableIntStateOf(0) }
+    var agentMaxSteps by remember { mutableIntStateOf(10) }
+    var agentStatus by remember { mutableStateOf<String?>(null) } // "running" | "paused" | "done" | "error" | null
+    var isAgentRunning by remember { mutableStateOf(false) }
+    val portalPlatform = remember(job.url) {
+        SmartApplyPlaybook.detect(job.url)
+    }
 
     var emailTo by remember(job.id) {
         mutableStateOf(existingApplication?.emailTo?.ifBlank { job.contactEmail } ?: job.contactEmail)
@@ -404,6 +421,59 @@ fun SmartApplySheet(
                             }
                         },
                         modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Agentic Smart Apply: autonomous multi-step DOM→AI loop with platform hints.
+                if (portalPlatform != null && job.url.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SecondaryPillButton(
+                            text = if (isAgentRunning) "Pause Agent" else "Run Agent",
+                            leadingIcon = if (isAgentRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                            onClick = {
+                                if (isAgentRunning) {
+                                    isAgentRunning = false
+                                } else {
+                                    scope.launch {
+                                        isAgentRunning = true
+                                        agentStatus = "running"
+                                        agentStep = 0
+                                        val agent = SmartApplyAgent(aiRouter, json)
+                                        val result = agent.run(
+                                            controller = controller,
+                                            job = job,
+                                            profile = applicantProfile,
+                                            resume = resumeProfileData,
+                                            maxSteps = 10,
+                                            onStep = { event ->
+                                                agentStep = event.step
+                                                agentMaxSteps = event.maxSteps
+                                                agentStatus = if (event.finished) "done"
+                                                    else if (event.error) "error"
+                                                    else "running"
+                                                onStatusMessage(event.detail)
+                                            },
+                                            shouldStop = { !isAgentRunning },
+                                            platform = portalPlatform
+                                        )
+                                        isAgentRunning = false
+                                        agentStatus = if (result.completed) "done" else agentStatus
+                                        onStatusMessage(result.summary)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    SmartApplyStepPill(
+                        step = agentStep,
+                        maxSteps = agentMaxSteps,
+                        status = agentStatus,
+                        isRunning = isAgentRunning,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                     )
                 }
 
@@ -781,4 +851,54 @@ private fun isRealNamedHuman(candidate: ReferralCandidate): Boolean {
         title.contains("developer") ||
         title.contains("swe") ||
         title.contains("android")
+}
+
+/**
+ * Bottom step / pause status pill for the autonomous Smart Apply agent.
+ * Shows the current step of maxSteps plus a status chip (running / paused / done / error).
+ */
+@Composable
+fun SmartApplyStepPill(
+    step: Int,
+    maxSteps: Int,
+    status: String?,
+    isRunning: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = JobPilotTheme.colors
+    val (chipText, chipColor, chipTextColor) = when (status) {
+        "running" -> Triple("Running", colors.cta, colors.ctaText)
+        "paused" -> Triple("Paused", colors.amberTint, colors.amber)
+        "done" -> Triple("Done", colors.emeraldTint, colors.emerald)
+        "error" -> Triple("Error", colors.tile, colors.textPrimary)
+        else -> Triple("Idle", colors.tile, colors.textSecondary)
+    }
+    ArchitecturalCard(
+        modifier = modifier,
+        contentPadding = 12.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (isRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                contentDescription = null,
+                tint = colors.ctaText,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = "Smart Apply agent: $step / $maxSteps",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textPrimary
+            )
+            Spacer(Modifier.weight(1f))
+            StatusPill(
+                text = chipText,
+                containerColor = chipColor,
+                contentColor = chipTextColor
+            )
+        }
+    }
 }
