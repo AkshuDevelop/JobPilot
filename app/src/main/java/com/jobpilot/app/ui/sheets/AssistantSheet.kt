@@ -44,13 +44,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.jobpilot.app.data.db.ChatMessageEntity
 import com.jobpilot.app.ui.components.ArchitecturalCard
+import com.jobpilot.app.ui.components.markdownToAnnotatedString
 import com.jobpilot.app.ui.components.StatusPill
 import com.jobpilot.app.ui.theme.JobPilotTheme
 
@@ -212,9 +216,10 @@ fun AssistantSheet(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = msg.content,
+                                text = assistantMessage(msg.content),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (isUser) colors.ctaText else colors.textPrimary
+                                color = if (isUser) colors.ctaText else colors.textPrimary,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -311,3 +316,11 @@ fun AssistantSheet(
         }
     }
 }
+
+/**
+ * Renders an assistant reply as an [AnnotatedString] with light Markdown formatting
+ * (**bold**, *italic*, `code`, [links](url)) so replies read naturally instead of showing
+ * raw `*` / `#` / backtick characters. Delegates to [markdownToAnnotatedString].
+ */
+private fun assistantMessage(content: String): AnnotatedString =
+    markdownToAnnotatedString(content)

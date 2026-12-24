@@ -2,6 +2,12 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.19.0] - 2026-12-24
+
+### Added
+- **Ask Job Markdown & Tone**: Assistant replies render via Compose [AnnotatedString] with **bold**, *italic*, `code`, [links](url) and • bullets instead of raw markdown characters.
+- **Freshness badge (<=24h)**: Newly discovered roles (<=24h old) show a "Fresh <24h" pill on Home cards; Room schema preserves `createdAt` at first discovery.
+
 ## [0.18.0] - 2026-12-24
 
 ### Added

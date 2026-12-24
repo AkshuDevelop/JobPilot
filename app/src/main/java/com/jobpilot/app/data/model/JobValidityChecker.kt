@@ -92,6 +92,14 @@ object JobValidityChecker {
         "zero stipend", "honorarium", "volunteer"
     )
 
+    /**
+     * True when the posting was discovered within the last 24 hours (used for the "Fresh" badge).
+     * [now] is injectable for deterministic unit tests.
+     */
+    fun isFreshPosted(postedAtMillis: Long, now: Long = System.currentTimeMillis()): Boolean {
+        return postedAtMillis > 0 && (now - postedAtMillis) <= 24 * 60 * 60 * 1000
+    }
+
     private val STIPEND_AMOUNT_REGEX = Regex(
         """(?:₹|rs\.?|inr|rupees?)\s*(\d{1,3}(?:,\d{3})*|\d{2,6})(?!\d)(?!\s*k)\s*(?:per\s*month|/month|/mo|monthly|stipend|pm)?""",
         RegexOption.IGNORE_CASE

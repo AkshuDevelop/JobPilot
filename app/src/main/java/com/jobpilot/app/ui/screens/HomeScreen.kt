@@ -762,6 +762,13 @@ private fun JobDiscoveryCard(
         ) {
             ValidityPill(validityStatus = job.validityStatus)
             MatchScorePill(score = job.matchScore)
+            if (JobValidityChecker.isFreshPosted(job.createdAt)) {
+                StatusPill(
+                    text = "Fresh <24h",
+                    containerColor = colors.emeraldTint,
+                    contentColor = colors.emerald
+                )
+            }
             if (job.source.isNotBlank()) {
                 StatusPill(
                     text = job.source,

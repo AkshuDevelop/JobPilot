@@ -87,6 +87,17 @@ class GeoSeniorityGateTest {
     }
 
     @Test
+    fun isFreshPosted_flagsRolesPostedWithin24Hours() {
+        val now = System.currentTimeMillis()
+        assertTrue(JobValidityChecker.isFreshPosted(now, now))
+        assertTrue(JobValidityChecker.isFreshPosted(now - 23 * 60 * 60 * 1000, now))
+        assertTrue(JobValidityChecker.isFreshPosted(now - 24 * 60 * 60 * 1000 + 1, now))
+        assertFalse(JobValidityChecker.isFreshPosted(now - 24 * 60 * 60 * 1000 - 1, now))
+        assertFalse(JobValidityChecker.isFreshPosted(0, now))
+        assertFalse(JobValidityChecker.isFreshPosted(now - 48 * 60 * 60 * 1000, now))
+    }
+
+    @Test
     fun delhiUser_rejectsNonRemoteChennaiJob() {
         // Non-remote Chennai job must be hard-rejected when the user's preferred city is Delhi
         // (even though Chennai is a valid Indian city — it is outside the selected cluster).
