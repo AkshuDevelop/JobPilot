@@ -12,6 +12,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.jobpilot.app.JobPilotApplication
 import com.jobpilot.app.data.prefs.AppPreferences
+import com.jobpilot.app.data.work.GmailReplyTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -40,6 +41,8 @@ class JobScanWorker(
                 val recent = summary.insertedJobIds.mapNotNull { container.repository.getJobById(it) }
                 JobNotificationHelper.notifyNewJobs(applicationContext, recent)
             }
+            // Poll Gmail (Inbox + Spam) for replies to sent referrals after every scan.
+            GmailReplyTracker.enqueueReplyCheck(applicationContext)
             Result.success()
         }.getOrElse {
             if (runAttemptCount < 2) Result.retry() else Result.failure()

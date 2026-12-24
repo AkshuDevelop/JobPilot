@@ -2,6 +2,12 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.17.0] - 2026-12-24
+
+### Added
+- **Gmail Reply Tracking (Inbox + Spam)**: `ReferralEntity` now carries `threadId`, `messageId`, `sentToEmail`, `companyDomain`, and `replyStatus` (SENT / REPLIED / REPLIED_IN_SPAM / BOUNCED / AUTO_REPLY / FOLLOW_UP_DUE). Room migrated to schema v3 via `MIGRATION_2_3`. `GmailSender` captures the Gmail messageId/threadId at send time and stores them via `markReferralSentWithIds`. New `GmailReplyTracker` WorkManager worker polls the Gmail API with `includeSpamTrash=true` (Inbox + Spam), matches inbound messages to sent referrals by threadId / In-Reply-To/References / company domain, classifies replies (spam vs inbox, auto-reply/bounce), and updates `replyStatus`. Replies trigger a high-priority notification flagging Spam replies. Referrals cards show a status badge, reply preview, and Spam warning.
+- **Startup email purge extended**: `purgeJobBoardEmails()` now also blanks cached job-board/generic role emails stored on pending referrals.
+
 ## [0.16.0] - 2026-12-24
 
 ### Added

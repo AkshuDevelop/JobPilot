@@ -95,6 +95,16 @@ data class ReferralEntity(
     val draftSubject: String = "",
     val draftMessage: String = "",
     val status: String = ReferralStatus.PENDING.name,
+    /** Gmail thread id of the sent outreach (captured at send time). */
+    val threadId: String = "",
+    /** Gmail message id of the sent outreach (captured at send time). */
+    val messageId: String = "",
+    /** Normalized recipient email used for reply matching. */
+    val sentToEmail: String = "",
+    /** Domain of the recipient (used for domain-level reply matching). */
+    val companyDomain: String = "",
+    /** SENT / REPLIED / REPLIED_IN_SPAM / BOUNCED / AUTO_REPLY / FOLLOW_UP_DUE (empty until sent). */
+    val replyStatus: String = "",
     val sentAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
 )

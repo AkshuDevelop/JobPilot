@@ -13,13 +13,20 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.jobpilot.app.MainActivity
 import com.jobpilot.app.data.db.JobEntity
+import com.jobpilot.app.data.db.ReferralEntity
 import com.jobpilot.app.data.model.JobValidityStatus
+import com.jobpilot.app.data.model.ReferralStatus
 
 object JobNotificationHelper {
     const val CHANNEL_ID = "jobpilot_new_jobs"
     private const val CHANNEL_NAME = "New Job Matches"
     private const val CHANNEL_DESC = "Alerts when fresh verified tech roles are discovered."
     private const val NOTIFICATION_ID = 4201
+
+    const val CHANNEL_REPLY_ID = "jobpilot_reply_alerts"
+    private const val CHANNEL_REPLY_NAME = "Referral Reply Alerts"
+    private const val CHANNEL_REPLY_DESC = "High-priority alerts when a referral receives a reply (Inbox or Spam)."
+    private const val NOTIFICATION_ID_REPLY = 4202
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -115,6 +122,85 @@ object JobNotificationHelper {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    fun ensureReplyChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            if (manager.getNotificationChannel(CHANNEL_REPLY_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_REPLY_ID,
+                    CHANNEL_REPLY_NAME,
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = CHANNEL_REPLY_DESC
+                    enableLights(true)
+                    enableVibration(true)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    /**
+     * Posts a high-priority notification when one or more referrals receive a reply.
+     * Flags replies that landed in Spam with an explicit warning.
+     */
+    fun notifyNewReply(context: Context, referrals: List<ReferralEntity>) {
+        if (referrals.isEmpty()) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        ensureReplyChannel(context)
+
+        val spamCount = referrals.count { it.replyStatus.equals(ReferralStatus.REPLIED_IN_SPAM.name, ignoreCase = true) }
+        val title = when {
+            spamCount > 0 && referrals.size == 1 -> "Referral reply (Spam)"
+            spamCount > 0 -> "${referrals.size} referral reply(s) - ${spamCount} in Spam"
+            referrals.size == 1 -> "New referral reply"
+            else -> "${referrals.size} new referral reply(s)"
+        }
+
+        val preview = referrals
+            .map { ref ->
+                val who = ref.sentToEmail.takeIf { it.isNotBlank() } ?: ref.contactEmail
+                val subject = ref.draftSubject.ifBlank { "Referral" }
+                val tag = if (ref.replyStatus.equals(ReferralStatus.REPLIED_IN_SPAM.name, ignoreCase = true)) " [SPAM]" else ""
+                "• ${who ?: ref.company}: $subject$tag"
+            }
+            .joinToString("\n")
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            1,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_REPLY_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_more)
+            .setContentTitle(title)
+            .setContentText(preview.take(200))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_REPLY, notification)
         }
     }
 }

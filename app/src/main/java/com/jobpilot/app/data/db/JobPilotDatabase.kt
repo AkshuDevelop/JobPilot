@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ResumeProfileEntity::class,
         KeywordBenchmarkCacheEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class JobPilotDatabase : RoomDatabase() {
@@ -42,13 +42,29 @@ abstract class JobPilotDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds Gmail reply-tracking columns to referrals: threadId, messageId,
+         * sentToEmail, companyDomain, replyStatus.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE referrals ADD COLUMN threadId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE referrals ADD COLUMN messageId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE referrals ADD COLUMN sentToEmail TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE referrals ADD COLUMN companyDomain TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    "ALTER TABLE referrals ADD COLUMN replyStatus TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         fun create(context: Context): JobPilotDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 JobPilotDatabase::class.java,
                 DATABASE_NAME
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

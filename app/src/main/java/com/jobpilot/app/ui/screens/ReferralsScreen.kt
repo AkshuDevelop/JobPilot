@@ -11,11 +11,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -125,6 +129,8 @@ fun ReferralsScreen(
                     ReferralStatus.PENDING -> "No pending drafts" to "When you tailor a job that includes a recruiter or referrer email, a draft lands here for review."
                     ReferralStatus.APPROVED -> "No approved drafts" to "Review and approve a pending referral draft before sending via Gmail."
                     ReferralStatus.SENT -> "No referrals sent yet" to "Sent outreach messages appear here once you approve and send them."
+                    ReferralStatus.REPLIED, ReferralStatus.REPLIED_IN_SPAM -> "Replies received" to "Tap a referral to view the reply status and preview."
+                    ReferralStatus.BOUNCED, ReferralStatus.AUTO_REPLY, ReferralStatus.FOLLOW_UP_DUE -> "Needs attention" to "Bounced, auto-replied, or follow-up due referrals appear here."
                     ReferralStatus.DISMISSED -> "No dismissed drafts" to ""
                 }
                 EmptyStateCard(
@@ -188,6 +194,8 @@ private fun ReferralCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            val isReply = ReferralStatus.isHumanReply(referral.status)
+            val isSpam = referral.status.equals(ReferralStatus.REPLIED_IN_SPAM.name, ignoreCase = true)
             when (status) {
                 ReferralStatus.PENDING -> StatusPill(
                     text = "Review",
@@ -204,11 +212,75 @@ private fun ReferralCard(
                     containerColor = colors.tile,
                     contentColor = colors.textPrimary
                 )
+                ReferralStatus.REPLIED -> StatusPill(
+                    text = "Replied",
+                    containerColor = colors.emeraldTint,
+                    contentColor = colors.emerald
+                )
+                ReferralStatus.REPLIED_IN_SPAM -> StatusPill(
+                    text = "Replied (Spam)",
+                    containerColor = colors.amberTint,
+                    contentColor = colors.amber
+                )
+                ReferralStatus.BOUNCED -> StatusPill(
+                    text = "Bounced",
+                    containerColor = colors.tile,
+                    contentColor = colors.textMuted
+                )
+                ReferralStatus.AUTO_REPLY -> StatusPill(
+                    text = "Auto Reply",
+                    containerColor = colors.tile,
+                    contentColor = colors.textMuted
+                )
+                ReferralStatus.FOLLOW_UP_DUE -> StatusPill(
+                    text = "Follow Up",
+                    containerColor = colors.amberTint,
+                    contentColor = colors.amber
+                )
                 ReferralStatus.DISMISSED -> StatusPill(
                     text = "Dismissed",
                     containerColor = colors.tile,
                     contentColor = colors.textMuted
                 )
+            }
+            // Reply preview + Spam warning shown below the status pill.
+            if (isReply) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isSpam) {
+                        Icon(
+                            imageVector = Icons.Outlined.Report,
+                            contentDescription = "Spam",
+                            tint = colors.amber,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "WARNING: This reply landed in your Spam folder.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.amber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.MarkEmailRead,
+                            contentDescription = "Replied",
+                            tint = colors.emerald,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "A reply has been detected in your inbox.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.emerald,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
         Spacer(Modifier.height(10.dp))

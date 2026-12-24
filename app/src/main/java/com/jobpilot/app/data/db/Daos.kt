@@ -145,8 +145,29 @@ interface ReferralDao {
     @Query("UPDATE referrals SET status = :status WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String)
 
+    @Query("UPDATE referrals SET status = 'SENT', threadId = :threadId, messageId = :messageId, sentToEmail = :sentToEmail, companyDomain = :companyDomain, replyStatus = 'SENT', sentAt = :sentAt WHERE id = :id")
+    suspend fun markSentWithIds(
+        id: Long,
+        threadId: String,
+        messageId: String,
+        sentToEmail: String,
+        companyDomain: String,
+        sentAt: Long = System.currentTimeMillis()
+    )
+
     @Query("UPDATE referrals SET status = 'SENT', sentAt = :sentAt WHERE id = :id")
     suspend fun markSent(id: Long, sentAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE referrals SET replyStatus = :replyStatus WHERE id = :id")
+    suspend fun updateReplyStatus(id: Long, replyStatus: String)
+
+    @Query("SELECT * FROM referrals WHERE replyStatus IN ('REPLIED', 'REPLIED_IN_SPAM') ORDER BY createdAt DESC")
+    suspend fun getRepliedReferrals(): List<ReferralEntity>
+
+    @Query(
+        "SELECT * FROM referrals WHERE replyStatus = 'SENT' AND threadId IS NOT NULL AND threadId != '' ORDER BY createdAt DESC"
+    )
+    suspend fun getSentReferralsForTracking(): List<ReferralEntity>
 
     @Query("DELETE FROM referrals WHERE id = :id")
     suspend fun deleteById(id: Long)

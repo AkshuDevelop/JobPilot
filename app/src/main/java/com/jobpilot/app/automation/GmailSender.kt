@@ -108,14 +108,27 @@ class GmailSender(
             attachmentFilename = ""
         )
 
-        postRawGmailMessage(token, rawMime).getOrElse { return@withContext Result.failure(it) }
+        val sendResult = postRawGmailMessage(token, rawMime)
+            .getOrElse { return@withContext Result.failure(it) }
+        val (messageId, threadId) = sendResult
 
-        repository.markReferralSent(referral.id)
+        repository.markReferralSentWithIds(
+            id = referral.id,
+            threadId = threadId,
+            messageId = messageId,
+            sentToEmail = to,
+            companyDomain = to.substringAfter('@', "").trim(),
+            sentAt = System.currentTimeMillis()
+        )
         repository.recordEmailSent()
         Result.success(Unit)
     }
 
-    private fun postRawGmailMessage(accessToken: String, rawMime: String): Result<Unit> {
+    /**
+     * Sends the raw MIME message and returns the Gmail-assigned [messageId] and [threadId]
+     * so the sent outreach can be matched against inbound replies.
+     */
+    private fun postRawGmailMessage(accessToken: String, rawMime: String): Result<Pair<String, String>> {
         val rawEncoded = Base64.encodeToString(
             rawMime.toByteArray(StandardCharsets.UTF_8),
             Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
@@ -141,7 +154,13 @@ class GmailSender(
                     }.getOrNull() ?: body.take(200)
                     return Result.failure(IOException("Gmail send failed (${response.code}): $detail"))
                 }
-                Result.success(Unit)
+                val sentId = runCatching {
+                    json.parseToJsonElement(body).jsonObject["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                }.getOrDefault("")
+                val threadId = runCatching {
+                    json.parseToJsonElement(body).jsonObject["threadId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                }.getOrDefault("")
+                Result.success(sentId to threadId)
             }
         } catch (e: IOException) {
             Result.failure(IOException("Network error sending email via Gmail: ${e.message}", e))

@@ -22,12 +22,22 @@ enum class ReferralStatus(val label: String) {
     PENDING("Pending"),
     APPROVED("Approved"),
     SENT("Sent"),
+    REPLIED("Replied"),
+    REPLIED_IN_SPAM("Replied (Spam)"),
+    BOUNCED("Bounced"),
+    AUTO_REPLY("Auto Reply"),
+    FOLLOW_UP_DUE("Follow Up Due"),
     DISMISSED("Dismissed");
 
     companion object {
         fun fromString(value: String?): ReferralStatus {
             return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: PENDING
         }
+
+        /** Statuses that indicate a real human reply (not an auto-reply/bounce). */
+        fun isHumanReply(status: String): Boolean =
+            status.equals(REPLIED.name, ignoreCase = true) ||
+                status.equals(REPLIED_IN_SPAM.name, ignoreCase = true)
     }
 }
 

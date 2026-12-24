@@ -618,6 +618,38 @@ class JobPilotRepository(
         referralDao.markSent(referralId)
     }
 
+    suspend fun markReferralSentWithIds(
+        id: Long,
+        threadId: String,
+        messageId: String,
+        sentToEmail: String,
+        companyDomain: String,
+        sentAt: Long
+    ) = withContext(Dispatchers.IO) {
+        referralDao.markSentWithIds(
+            id = id,
+            threadId = threadId,
+            messageId = messageId,
+            sentToEmail = sentToEmail,
+            companyDomain = companyDomain,
+            sentAt = sentAt
+        )
+    }
+
+    suspend fun updateReferralReplyStatus(referralId: Long, replyStatus: String) = withContext(
+        Dispatchers.IO
+    ) {
+        referralDao.updateReplyStatus(referralId, replyStatus)
+    }
+
+    suspend fun getRepliedReferrals(): List<ReferralEntity> = withContext(Dispatchers.IO) {
+        referralDao.getRepliedReferrals()
+    }
+
+    suspend fun getSentReferralsForTracking(): List<ReferralEntity> = withContext(Dispatchers.IO) {
+        referralDao.getSentReferralsForTracking()
+    }
+
     suspend fun dismissReferral(referralId: Long) = withContext(Dispatchers.IO) {
         referralDao.updateStatus(referralId, ReferralStatus.DISMISSED.name)
     }
