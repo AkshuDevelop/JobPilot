@@ -142,6 +142,23 @@ object SmartApplyModalHelper {
     """.trimIndent()
 
     /**
+     * Validates a popup (`target="_blank"` / `window.open`) URL before forwarding it into
+     * the parent WebView. Allows only `http` / `https` URLs to prevent custom-scheme crashes.
+     */
+    fun sanitizePopupUrl(rawUrl: String?): String? {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        return if (
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            null
+        }
+    }
+
+    /**
      * JS helper returning true ONLY when an actual Submit / Submit application button is
      * rendered and visible (non-zero bounding rect), never relying on hidden DOM presence.
      */
@@ -275,20 +292,32 @@ class SmartApplyController {
             else if (it.startsWith("http://", ignoreCase = true)) "https://" + it.removePrefix("http://")
             else "https://$it"
         }
-        webView?.loadUrl(safeUrl)
+        runCatching { webView?.loadUrl(safeUrl) }
     }
 
     fun reload() {
-        webView?.reload()
+        runCatching { webView?.reload() }
     }
 
     fun goBack(): Boolean {
         val wv = webView ?: return false
-        return if (wv.canGoBack()) {
-            wv.goBack()
-            true
-        } else {
-            false
+        return runCatching {
+            if (wv.canGoBack()) {
+                wv.goBack()
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun safeEvalJs(wv: WebView, script: String, onResult: (String?) -> Unit) {
+        try {
+            wv.evaluateJavascript(script) { raw ->
+                onResult(raw)
+            }
+        } catch (_: Throwable) {
+            onResult(null)
         }
     }
 
@@ -301,7 +330,7 @@ class SmartApplyController {
             onDone(false)
             return
         }
-        wv.evaluateJavascript(SmartApplyModalHelper.buildModalVisibilityJs()) { raw ->
+        safeEvalJs(wv, SmartApplyModalHelper.buildModalVisibilityJs()) { raw ->
             onDone(raw?.trim()?.equals("true", ignoreCase = true) == true)
         }
     }
@@ -314,7 +343,7 @@ class SmartApplyController {
             onResult(false)
             return
         }
-        wv.evaluateJavascript(SmartApplyModalHelper.buildVisibleSubmitCheckJs()) { raw ->
+        safeEvalJs(wv, SmartApplyModalHelper.buildVisibleSubmitCheckJs()) { raw ->
             onResult(raw?.trim()?.equals("true", ignoreCase = true) == true)
         }
     }
@@ -328,7 +357,7 @@ class SmartApplyController {
             onResult(emptyList())
             return
         }
-        wv.evaluateJavascript(SCAN_FIELDS_JS) { raw ->
+        safeEvalJs(wv, SCAN_FIELDS_JS) { raw ->
             val fields = parseJsStringArray(raw)
             onResult(fields)
         }
@@ -343,7 +372,7 @@ class SmartApplyController {
             onResult("[]")
             return
         }
-        wv.evaluateJavascript(SCAN_STRUCTURED_FIELDS_JS) { raw ->
+        safeEvalJs(wv, SCAN_STRUCTURED_FIELDS_JS) { raw ->
             val decoded = if (raw != null && raw.startsWith("\"")) {
                 runCatching { JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault("[]")
             } else {
@@ -361,7 +390,7 @@ class SmartApplyController {
     suspend fun capturePageSnapshot(): String {
         val wv = webView ?: return """{"url":"","title":"","pageHash":"","hasVisibleNextOrApply":false,"visibleTextSnippet":"","formHtmlSummary":"","interactiveElements":[]}"""
         return suspendCancellableCoroutine { cont ->
-            wv.evaluateJavascript(CAPTURE_SNAPSHOT_JS) { raw ->
+            safeEvalJs(wv, CAPTURE_SNAPSHOT_JS) { raw ->
                 val decoded = if (raw != null && raw.startsWith("\"")) {
                     runCatching { JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault("{}")
                 } else {
@@ -505,14 +534,14 @@ class SmartApplyController {
 
     private suspend fun evalBoolJs(wv: WebView, script: String): Boolean =
         suspendCancellableCoroutine { cont ->
-            wv.evaluateJavascript(script) { raw ->
+            safeEvalJs(wv, script) { raw ->
                 if (cont.isActive) cont.resume(raw?.trim()?.equals("true", ignoreCase = true) == true)
             }
         }
 
     private suspend fun evalStringJs(wv: WebView, script: String): String =
         suspendCancellableCoroutine { cont ->
-            wv.evaluateJavascript(script) { raw ->
+            safeEvalJs(wv, script) { raw ->
                 val clean = raw?.trim()?.trim('"').orEmpty()
                 if (cont.isActive) cont.resume(clean)
             }
@@ -527,7 +556,7 @@ class SmartApplyController {
             onResult(false)
             return
         }
-        wv.evaluateJavascript(CLICK_NEXT_STEP_JS) { raw ->
+        safeEvalJs(wv, CLICK_NEXT_STEP_JS) { raw ->
             onResult(raw?.trim()?.equals("true", ignoreCase = true) == true)
         }
     }
@@ -554,7 +583,7 @@ class SmartApplyController {
         }
         val jsonPayload = JSONObject(values).toString()
         val script = buildAutofillJs(jsonPayload)
-        wv.evaluateJavascript(script) { raw ->
+        safeEvalJs(wv, script) { raw ->
             val count = raw?.trim()?.trim('"')?.toIntOrNull() ?: 0
             onDone(count)
         }
@@ -964,10 +993,10 @@ fun SmartApplyWebView(
         val cb = pendingCallback.value
         pendingCallback.value = null
         if (uri != null) {
-            cb?.onReceiveValue(arrayOf(uri))
+            runCatching { cb?.onReceiveValue(arrayOf(uri)) }
             onPdfAttached(uri.lastPathSegment?.substringAfterLast('/') ?: "resume.pdf")
         } else {
-            cb?.onReceiveValue(null)
+            runCatching { cb?.onReceiveValue(null) }
         }
     }
 
@@ -1041,11 +1070,53 @@ fun SmartApplyWebView(
                             isUserGesture: Boolean,
                             resultMsg: Message?
                         ): Boolean {
+                            val parentWebView = view ?: return false
                             val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                            // Redirect target="_blank" / off-site apply popups into the same WebView
-                            transport.webView = view
-                            resultMsg.sendToTarget()
-                            return true
+                            // Never assign transport.webView = parentWebView (crashes on Chromium/Android).
+                            // Use a throwaway temp WebView to capture the target URL, forward into parent, then destroy.
+                            return try {
+                                var tempWebView: WebView? = null
+                                var forwarded = false
+                                fun forwardAndDispose(targetUrl: String?) {
+                                    if (forwarded) return
+                                    val safeUrl = SmartApplyModalHelper.sanitizePopupUrl(targetUrl) ?: return
+                                    forwarded = true
+                                    runCatching { parentWebView.loadUrl(safeUrl) }
+                                    val toDestroy = tempWebView
+                                    tempWebView = null
+                                    runCatching {
+                                        toDestroy?.stopLoading()
+                                        toDestroy?.destroy()
+                                    }
+                                }
+
+                                val popup = WebView(parentWebView.context).apply {
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            popupView: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val candidate = request?.url?.toString()
+                                            forwardAndDispose(candidate)
+                                            return true
+                                        }
+
+                                        override fun onPageStarted(
+                                            popupView: WebView?,
+                                            popupUrl: String?,
+                                            favicon: Bitmap?
+                                        ) {
+                                            forwardAndDispose(popupUrl)
+                                        }
+                                    }
+                                }
+                                tempWebView = popup
+                                transport.webView = popup
+                                resultMsg.sendToTarget()
+                                true
+                            } catch (_: Throwable) {
+                                false
+                            }
                         }
 
                         override fun onShowFileChooser(
@@ -1070,13 +1141,18 @@ fun SmartApplyWebView(
                                             Intent.FLAG_GRANT_READ_URI_PERMISSION
                                         )
                                     }
-                                    filePathCallback?.onReceiveValue(arrayOf(uri))
-                                    onPdfAttached(pdf.name)
-                                    return true
+                                    val delivered = runCatching {
+                                        filePathCallback?.onReceiveValue(arrayOf(uri))
+                                        true
+                                    }.getOrDefault(false)
+                                    if (delivered) {
+                                        onPdfAttached(pdf.name)
+                                        return true
+                                    }
                                 }
                             }
                             return try {
-                                pendingCallback.value?.onReceiveValue(null)
+                                runCatching { pendingCallback.value?.onReceiveValue(null) }
                                 pendingCallback.value = filePathCallback
                                 docPickerLauncher.launch(
                                     arrayOf(
@@ -1088,7 +1164,7 @@ fun SmartApplyWebView(
                                 true
                             } catch (_: Throwable) {
                                 pendingCallback.value = null
-                                filePathCallback?.onReceiveValue(null)
+                                runCatching { filePathCallback?.onReceiveValue(null) }
                                 false
                             }
                         }
@@ -1110,10 +1186,12 @@ fun SmartApplyWebView(
                         }
 
                         override fun onPageFinished(view: WebView?, pageUrl: String?) {
-                            CookieManager.getInstance().flush()
+                            runCatching { CookieManager.getInstance().flush() }
                             if (!pageUrl.isNullOrBlank()) onUrlChange(pageUrl)
                             // Fix transparent/clipped SPA modals and scroll Submit/Next into view
-                            view?.evaluateJavascript(SmartApplyModalHelper.buildModalVisibilityJs(), null)
+                            runCatching {
+                                view?.evaluateJavascript(SmartApplyModalHelper.buildModalVisibilityJs(), null)
+                            }
                         }
                     }
 
@@ -1127,10 +1205,12 @@ fun SmartApplyWebView(
                 controller.webView = webView
             },
             onRelease = { webView ->
+                runCatching { pendingCallback.value?.onReceiveValue(null) }
+                pendingCallback.value = null
                 if (controller.webView === webView) {
                     controller.webView = null
                 }
-                webView.destroy()
+                runCatching { webView.destroy() }
             }
         )
     }

@@ -112,14 +112,15 @@ fun PortalLoginSheet(
     val fileChooserLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        pendingFileCallback?.onReceiveValue(
-            if (uris.isNullOrEmpty()) null else uris.toTypedArray()
-        )
+        val cb = pendingFileCallback
         pendingFileCallback = null
+        runCatching {
+            cb?.onReceiveValue(if (uris.isNullOrEmpty()) null else uris.toTypedArray())
+        }
     }
 
     fun openFilePicker(callback: ValueCallback<Array<Uri>>?) {
-        pendingFileCallback?.onReceiveValue(null)
+        runCatching { pendingFileCallback?.onReceiveValue(null) }
         pendingFileCallback = callback
         runCatching {
             fileChooserLauncher.launch(
@@ -132,7 +133,7 @@ fun PortalLoginSheet(
                 )
             )
         }.onFailure {
-            pendingFileCallback?.onReceiveValue(null)
+            runCatching { pendingFileCallback?.onReceiveValue(null) }
             pendingFileCallback = null
         }
     }
@@ -147,7 +148,7 @@ fun PortalLoginSheet(
         isLoggingOut = true
         showGoogleWarning = false
         loadError = null
-        popupWebView?.destroy()
+        runCatching { popupWebView?.destroy() }
         popupWebView = null
 
         val wv = webViewRef
@@ -162,11 +163,13 @@ fun PortalLoginSheet(
         }
         sessionStatus = PortalSessionStatus.NOT_SIGNED_IN
         onConnectionChanged(false)
-        wv?.loadUrl(portal.logoutUrl)
+        runCatching { wv?.loadUrl(portal.logoutUrl) }
     }
 
     DisposableEffect(portal) {
         onDispose {
+            runCatching { pendingFileCallback?.onReceiveValue(null) }
+            pendingFileCallback = null
             runCatching { CookieManager.getInstance().flush() }
             runCatching { popupWebView?.destroy() }
             runCatching { webViewRef?.destroy() }
@@ -177,8 +180,8 @@ fun PortalLoginSheet(
         if (popupWebView != null) {
             runCatching { popupWebView?.destroy() }
             popupWebView = null
-        } else if (webViewRef?.canGoBack() == true) {
-            webViewRef?.goBack()
+        } else if (runCatching { webViewRef?.canGoBack() == true }.getOrDefault(false)) {
+            runCatching { webViewRef?.goBack() }
         } else {
             finishAndCheck()
         }
@@ -432,10 +435,16 @@ fun PortalLoginSheet(
                                             }
                                         }
                                     }
-                                    popupWebView = child
-                                    transport.webView = child
-                                    resultMsg.sendToTarget()
-                                    return true
+                                    return try {
+                                        popupWebView = child
+                                        transport.webView = child
+                                        resultMsg.sendToTarget()
+                                        true
+                                    } catch (_: Throwable) {
+                                        popupWebView = null
+                                        runCatching { child.destroy() }
+                                        false
+                                    }
                                 }
 
                                 override fun onCloseWindow(window: WebView?) {

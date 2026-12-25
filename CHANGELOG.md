@@ -2,6 +2,12 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.24.0] - 2026-12-25
+
+### Fixed
+- **Smart Apply Popup Window Crash (`IllegalArgumentException`):** Fixed `onCreateWindow` in `SmartApplyWebView.kt` assigning `transport.webView = view` (the parent WebView), which crashed Chromium on `target="_blank"` / `window.open(...)` popups (`Parent WebView cannot host its own popup window`). Now uses a throwaway temporary `WebView` with `shouldOverrideUrlLoading` / `onPageStarted` forwarding validated `http`/`https` URLs (`SmartApplyModalHelper.sanitizePopupUrl`) into the parent WebView and destroying the temp WebView immediately.
+- **Defensive WebView Hardening (`SmartApplyWebView.kt` & `PortalLoginSheet.kt`):** Added `safeEvalJs` guard for `evaluateJavascript` on detached/destroyed WebViews in `SmartApplyController` (preventing both crashes and hung coroutines during autopilot), wrapped `onCreateWindow` transport dispatch in `try/catch`, guarded `onShowFileChooser` / `pendingCallback` / `onRelease` / `destroy()` / `goBack()` / `loadUrl()` / `CookieManager.flush()` calls against lifecycle races.
+
 ## [0.23.0] - 2026-12-25
 
 ### Fixed

@@ -47,4 +47,40 @@ class SmartApplyModalHelperTest {
         assertEquals("CC", computeCompanyInitials("C-Corp"))
         assertEquals("JP", computeCompanyInitials("   "))
     }
+
+    @Test
+    fun sanitizePopupUrl_allowsOnlyHttpAndHttps() {
+        assertEquals(
+            "https://jobs.example.com/apply?id=123",
+            SmartApplyModalHelper.sanitizePopupUrl("  https://jobs.example.com/apply?id=123  ")
+        )
+        assertEquals(
+            "http://example.com/form",
+            SmartApplyModalHelper.sanitizePopupUrl("http://example.com/form")
+        )
+        assertEquals(null, SmartApplyModalHelper.sanitizePopupUrl("javascript:alert(1)"))
+        assertEquals(null, SmartApplyModalHelper.sanitizePopupUrl("intent://foo"))
+        assertEquals(null, SmartApplyModalHelper.sanitizePopupUrl("about:blank"))
+        assertEquals(null, SmartApplyModalHelper.sanitizePopupUrl("   "))
+        assertEquals(null, SmartApplyModalHelper.sanitizePopupUrl(null))
+    }
+
+    @Test
+    fun webViewSources_neverAssignParentWebViewToTransport() {
+        val candidates = listOf(
+            java.io.File("src/main/java/com/jobpilot/app/automation/SmartApplyWebView.kt"),
+            java.io.File("src/main/java/com/jobpilot/app/ui/sheets/PortalLoginSheet.kt")
+        )
+        val selfAssignPattern = Regex("""transport\.webView\s*=\s*(view|parentWebView|this)\b""")
+        for (file in candidates) {
+            if (!file.exists()) continue
+            val codeOnly = file.readLines()
+                .filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }
+                .joinToString("\n")
+            assertTrue(
+                "Unsafe transport.webView self-assignment found in ${file.path}",
+                !selfAssignPattern.containsMatchIn(codeOnly)
+            )
+        }
+    }
 }
