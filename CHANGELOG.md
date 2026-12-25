@@ -2,6 +2,14 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.22.0] - 2026-12-25
+
+### Fixed
+- **Auto-Fill Agent Loop & Live Step Bar:** Replaced stale Compose cancellation check with `AtomicBoolean`, added `extractDomElementCount` with live `"Step X/Y · <N> controls · <detail>"` status bar, added retry-once + deterministic `SmartApplyAutofillHelper` fallback on malformed/empty AI JSON, and broadened `CAPTURE_SNAPSHOT_JS` across open `shadowRoot`s and same-origin `iframe`s.
+- **Dynamic SPA Modal Visibility:** Upgraded `SmartApplyModalHelper.buildModalVisibilityJs()` with an idempotent `MutationObserver` and automatic re-injection after every agent action so LinkedIn Easy Apply / Wellfound / Internshala modals stay opaque (`#FFFFFF`), elevated (`z-index: 9999`), scrollable, and scroll `Submit` into view.
+- **Free 4-Stage Contact & Referral Waterfall:** Resolved real company domains from JD URL/links/free search, crawled `/`, `/careers`, `/jobs`, `/contact`, `/about`, `/team` extracting both `mailto:` and text emails (allowing `hr@`, `careers@`, `jobs@`, `talent@` while strictly blocking `complaints@internshala.com` / portal domains), added free GitHub org email lookup, and invoked DNS/domain-verified pattern fallbacks (`"MX Verified Domain · Suggested"`) directly inside `findContacts(...)`.
+- **Banned Placeholder `"Company"` & Closed Listings:** Added `JdPageFetcher` JSON-LD `hiringOrganization.name` extraction, HTTP `404`/`410` + redirected search page + closed-marker detection (`"no longer accepting applications"`, `"job expired"`, `"position filled"`, etc.), and `isPlaceholderCompany` filtering/startup DB purge across `jobs` and blocked portal emails.
+
 ## [0.21.0] - 2026-12-25
 
 ### Fixed

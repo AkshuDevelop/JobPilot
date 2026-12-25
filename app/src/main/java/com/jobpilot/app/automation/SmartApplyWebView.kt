@@ -89,43 +89,55 @@ object SmartApplyModalHelper {
     fun buildModalVisibilityJs(): String = """
         (function() {
           const selectors = '[role="dialog"], .artdeco-modal, .jobs-easy-apply-modal, [aria-modal="true"]';
-          const modals = Array.from(document.querySelectorAll(selectors)).filter(m => {
-            const r = m.getBoundingClientRect();
-            return r.width > 80 && r.height > 80;
-          });
-          let scrolled = false;
-          modals.forEach(m => {
-            const cs = window.getComputedStyle(m);
-            const bg = cs.backgroundColor || '';
-            if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') {
-              m.style.setProperty('background-color', '#FFFFFF', 'important');
-            }
-            m.style.setProperty('opacity', '1', 'important');
-            m.style.setProperty('z-index', '9999', 'important');
-            m.style.setProperty('overflow-y', 'auto', 'important');
-            m.style.setProperty('max-height', '100dvh', 'important');
-            const bodies = m.querySelectorAll('.artdeco-modal__content, .jobs-easy-apply-modal__content, [data-test-modal-container]');
-            bodies.forEach(b => {
-              b.style.setProperty('overflow-y', 'auto', 'important');
-              b.style.setProperty('max-height', '78vh', 'important');
+          const applyFix = () => {
+            const modals = Array.from(document.querySelectorAll(selectors)).filter(m => {
+              const r = m.getBoundingClientRect();
+              return r.width > 80 && r.height > 80;
             });
-          });
-          const root = modals.length ? modals[modals.length - 1] : document;
-          const btnPattern = /\b(submit application|submit|next|review|continue)\b/i;
-          const buttons = Array.from(root.querySelectorAll('button, input[type="submit"], [role="button"]'));
-          for (const b of buttons) {
-            const r = b.getBoundingClientRect();
-            const txt = (b.innerText || b.value || b.getAttribute('aria-label') || '').trim();
-            if (r.width > 20 && r.height > 20 && btnPattern.test(txt)) {
-              if (!scrolled) {
-                b.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                b.style.setProperty('outline', '2px solid #15803D', 'important');
-                b.style.setProperty('outline-offset', '2px', 'important');
-                scrolled = true;
+            let scrolled = false;
+            modals.forEach(m => {
+              const cs = window.getComputedStyle(m);
+              const bg = cs.backgroundColor || '';
+              if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') {
+                m.style.setProperty('background-color', '#FFFFFF', 'important');
+              }
+              m.style.setProperty('opacity', '1', 'important');
+              m.style.setProperty('z-index', '9999', 'important');
+              m.style.setProperty('overflow-y', 'auto', 'important');
+              m.style.setProperty('max-height', '100dvh', 'important');
+              const bodies = m.querySelectorAll('.artdeco-modal__content, .jobs-easy-apply-modal__content, [data-test-modal-container]');
+              bodies.forEach(b => {
+                b.style.setProperty('overflow-y', 'auto', 'important');
+                b.style.setProperty('max-height', '78vh', 'important');
+              });
+            });
+            const root = modals.length ? modals[modals.length - 1] : document;
+            const btnPattern = /\b(submit application|submit|next|review|continue)\b/i;
+            const buttons = Array.from(root.querySelectorAll('button, input[type="submit"], [role="button"]'));
+            for (const b of buttons) {
+              const r = b.getBoundingClientRect();
+              const txt = (b.innerText || b.value || b.getAttribute('aria-label') || '').trim();
+              if (r.width > 20 && r.height > 20 && btnPattern.test(txt)) {
+                if (!scrolled) {
+                  b.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  b.style.setProperty('outline', '2px solid #15803D', 'important');
+                  b.style.setProperty('outline-offset', '2px', 'important');
+                  scrolled = true;
+                }
               }
             }
+            return scrolled || modals.length > 0;
+          };
+          if (!window.__jpModalObsInstalled && document.body && typeof MutationObserver !== 'undefined') {
+            window.__jpModalObsInstalled = true;
+            const obs = new MutationObserver(() => {
+              if (document.querySelector(selectors)) {
+                try { applyFix(); } catch (_) {}
+              }
+            });
+            obs.observe(document.body, { childList: true, subtree: true });
           }
-          return scrolled || modals.length > 0;
+          return applyFix();
         })();
     """.trimIndent()
 
@@ -513,6 +525,13 @@ class SmartApplyController {
         }
     }
 
+    suspend fun autofillSuspend(values: Map<String, String>): Int =
+        suspendCancellableCoroutine { cont ->
+            autofill(values) { count ->
+                if (cont.isActive) cont.resume(count)
+            }
+        }
+
     private fun parseJsStringArray(raw: String?): List<String> {
         if (raw.isNullOrBlank() || raw == "null") return emptyList()
         return runCatching {
@@ -782,19 +801,35 @@ class SmartApplyController {
 
         private val CAPTURE_SNAPSHOT_JS = """
             (function() {
-              document.querySelectorAll('[data-jp-idx]').forEach(e => e.removeAttribute('data-jp-idx'));
+              const collectRoots = (root, selector, out) => {
+                if (!root || !root.querySelectorAll) return;
+                root.querySelectorAll(selector).forEach(el => out.push(el));
+                root.querySelectorAll('*').forEach(node => {
+                  if (node.shadowRoot) collectRoots(node.shadowRoot, selector, out);
+                });
+                root.querySelectorAll('iframe').forEach(fr => {
+                  try {
+                    if (fr.contentDocument) collectRoots(fr.contentDocument, selector, out);
+                  } catch (_) {}
+                });
+              };
+              const old = [];
+              collectRoots(document, '[data-jp-idx]', old);
+              old.forEach(e => e.removeAttribute('data-jp-idx'));
               const selector = 'button, a, input, textarea, select, [role="button"], [role="combobox"], [role="textbox"], [role="radio"], [role="checkbox"], [aria-haspopup="listbox"], [contenteditable="true"]';
-              const els = Array.from(document.querySelectorAll(selector));
+              const els = [];
+              collectRoots(document, selector, els);
               const items = [];
               let idx = 0;
               for (const el of els) {
-                if (idx >= 60) break;
+                if (idx >= 70) break;
                 const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 1, height: 1 };
                 const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
                 if (el.disabled || (style && (style.display === 'none' || style.visibility === 'hidden'))) continue;
                 const type = (el.type || '').toLowerCase();
                 if (type === 'hidden' || type === 'password') continue;
-                if (type !== 'file' && rect.width === 0 && rect.height === 0) continue;
+                const isCheckOrFile = type === 'file' || type === 'radio' || type === 'checkbox';
+                if (!isCheckOrFile && rect.width === 0 && rect.height === 0) continue;
 
                 el.setAttribute('data-jp-idx', String(idx));
                 let label = '';

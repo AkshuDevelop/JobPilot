@@ -21,8 +21,12 @@ class JobPilotApplication : Application() {
         JobScanWorker.ensurePeriodicScan(this, container.preferences)
         appScope.launch {
             runCatching {
-                val purged = container.repository.purgeInvalidSearchJobs()
-                Log.i("JobPilotStartup", "Purged $purged invalid search/mismatched job row(s) on startup")
+                val purgedJobs = container.repository.purgeInvalidSearchJobs()
+                val purgedEmails = container.repository.purgeJobBoardEmails()
+                Log.i(
+                    "JobPilotStartup",
+                    "Startup purge: removed $purgedJobs invalid/placeholder/closed job(s), cleared $purgedEmails blocked portal email(s)"
+                )
             }.onFailure { err ->
                 Log.w("JobPilotStartup", "Startup purge failed: ${err.message}")
             }

@@ -58,7 +58,8 @@ class ReferralFinder(
         jobContactName: String = "",
         jobDescription: String = "",
         cookieHeader: String = "",
-        candidateName: String = ""
+        candidateName: String = "",
+        jobUrl: String = ""
     ): ReferralSearchResult = withContext(Dispatchers.IO) {
         val cleanCompany = company.trim()
         val cleanRole = roleHint.trim()
@@ -139,12 +140,14 @@ class ReferralFinder(
             }
         }
 
+        // Stage 1: Resolve real company domain (never a job-board domain)
+        val resolvedDomain = resolveCompanyDomain(cleanCompany, jobUrl, jobDescription)
+
         // 3. Hunter.io Domain Search (if BYO Hunter key exists)
         val hunterKey = keyVault.hunterApiKey.trim()
-        val inferredDomain = inferCompanyDomain(cleanCompany)
-        if (hunterKey.isNotBlank() && inferredDomain.isNotBlank()) {
+        if (hunterKey.isNotBlank() && resolvedDomain.isNotBlank()) {
             runCatching {
-                searchHunterDomain(hunterKey, inferredDomain, cleanCompany)
+                searchHunterDomain(hunterKey, resolvedDomain, cleanCompany)
             }.onSuccess { results ->
                 collected.addAll(results)
                 if (results.isNotEmpty()) sourcesUsed.add("Hunter.io")
@@ -171,10 +174,11 @@ class ReferralFinder(
             }
         }
 
-        // 5. Zero-key company page email scrape (/about, /team, /contact, /careers) when no verified email yet
-        if (collected.none { it.email.isNotBlank() } && inferredDomain.isNotBlank()) {
+        // Stage 2: Zero-key direct company site crawl (/, /careers, /jobs, /contact, /about, /team)
+        // Parses both a[href^="mailto:"] and visible text emails; keeps hr@/careers@/jobs@/talent@.
+        if (collected.none { it.email.isNotBlank() } && resolvedDomain.isNotBlank()) {
             runCatching {
-                scrapeCompanyTeamEmails(inferredDomain, cleanCompany)
+                scrapeCompanyTeamEmails(resolvedDomain, cleanCompany)
             }.onSuccess { results ->
                 if (results.isNotEmpty()) {
                     collected.addAll(results)
@@ -183,7 +187,19 @@ class ReferralFinder(
             }
         }
 
-        // 6. Tier 1: Zero-key automatic public web discovery for referring/hiring posts & LinkedIn profiles
+        // Stage 3a: Zero-key GitHub org public email enrichment for tech startups
+        if (collected.none { it.email.isNotBlank() }) {
+            runCatching {
+                searchGitHubOrgEmail(cleanCompany)
+            }.onSuccess { results ->
+                if (results.isNotEmpty()) {
+                    collected.addAll(results)
+                    sourcesUsed.add("GitHub Org")
+                }
+            }
+        }
+
+        // Stage 3b: Zero-key public web discovery for referring/hiring posts & LinkedIn profiles
         if (collected.size < 3) {
             runCatching {
                 searchPublicWebPeople(cleanCompany, cleanRole, cookieHeader)
@@ -194,6 +210,50 @@ class ReferralFinder(
                 }
             }.onFailure { err ->
                 errors.add("Web Discovery: ${err.message ?: "unavailable"}")
+            }
+        }
+
+        // Stage 4: DNS/domain-resolution verified pattern fallback (clearly labeled Suggested)
+        if (collected.none { it.email.isNotBlank() } && resolvedDomain.isNotBlank()) {
+            val dnsOk = domainResolves(resolvedDomain)
+            if (dnsOk) {
+                val topNamed = collected.firstOrNull {
+                    it.name.contains(" ") && !it.name.contains("Team", ignoreCase = true)
+                }
+                if (topNamed != null) {
+                    val parts = topNamed.name.trim().split(Regex("\\s+"))
+                    val patternEmail = patternFallbackEmail(parts.first(), parts.last(), resolvedDomain)
+                    if (patternEmail != null && !EmailRecipientValidator.isBlocked(patternEmail)) {
+                        collected.add(
+                            ReferralCandidate(
+                                name = topNamed.name,
+                                title = topNamed.title.ifBlank { "Recruiter / Team" },
+                                company = cleanCompany,
+                                linkedInUrl = topNamed.linkedInUrl,
+                                email = patternEmail,
+                                source = "MX Suggested",
+                                snippet = "MX Verified Domain · Suggested"
+                            )
+                        )
+                    }
+                }
+                listOf("careers", "hr").forEach { prefix ->
+                    val email = "$prefix@$resolvedDomain"
+                    if (!EmailRecipientValidator.isBlocked(email)) {
+                        collected.add(
+                            ReferralCandidate(
+                                name = "$cleanCompany ${prefix.replaceFirstChar { it.titlecase(Locale.US) }}",
+                                title = "MX Verified Domain · Suggested",
+                                company = cleanCompany,
+                                linkedInUrl = "",
+                                email = email,
+                                source = "MX Suggested",
+                                snippet = "MX Verified Domain · Suggested"
+                            )
+                        )
+                    }
+                }
+                sourcesUsed.add("MX Verified Domain · Suggested")
             }
         }
 
@@ -215,7 +275,13 @@ class ReferralFinder(
                 if (email.isBlank()) true
                 // Always drop job-board / generic role mailboxes, even when listed on a job post.
                 else if (EmailRecipientValidator.isBlocked(email)) false
-                else !isGenericNonHumanEmail(email) || candidate.source == "Job Post"
+                else {
+                    !isGenericNonHumanEmail(email) ||
+                        isAllowedHiringMailbox(email) ||
+                        candidate.source == "Job Post" ||
+                        candidate.source == "Company Site" ||
+                        candidate.source == "MX Suggested"
+                }
             }
             .sortedBy { rankCandidate(it, cleanRole) }
 
@@ -278,8 +344,100 @@ class ReferralFinder(
         }
     }
 
+    private fun resolveCompanyDomain(company: String, jobUrl: String, jobDescription: String): String {
+        extractCompanyDomainFromUrl(jobUrl)?.takeIf { it.isNotBlank() }?.let { return it }
+
+        // Look for non-board website links inside the fetched JD text.
+        if (jobDescription.isNotBlank()) {
+            val urls = Regex("https?://[A-Za-z0-9.-]+\\.[A-Za-z]{2,}(?:/[^\\s]*)?")
+                .findAll(jobDescription)
+                .map { it.value }
+                .take(8)
+            for (u in urls) {
+                val d = extractCompanyDomainFromUrl(u)
+                if (!d.isNullOrBlank() && !isIgnoredDomainForCompany(d)) {
+                    return d
+                }
+            }
+        }
+
+        // Free web search fallback for "<Company>" official website (works without paid keys).
+        runCatching {
+            val q = URLEncoder.encode("\"$company\" official website", StandardCharsets.UTF_8.name())
+            val req = Request.Builder()
+                .url("https://html.duckduckgo.com/html/?q=$q")
+                .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) Chrome/126.0 Mobile Safari/537.36")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val html = resp.body?.string().orEmpty()
+                DDG_RESULT_REGEX.findAll(html).take(5).forEach { m ->
+                    val actual = extractActualUrl(m.groupValues[1])
+                    val d = extractCompanyDomainFromUrl(actual)
+                    if (!d.isNullOrBlank() && !isIgnoredDomainForCompany(d)) {
+                        return d
+                    }
+                }
+            }
+        }
+
+        return inferCompanyDomain(company)
+    }
+
+    private fun isIgnoredDomainForCompany(domain: String): Boolean {
+        val lower = domain.lowercase(Locale.US)
+        return lower in setOf(
+            "linkedin.com", "naukri.com", "indeed.com", "internshala.com", "wellfound.com",
+            "unstop.com", "instahyre.com", "glassdoor.com", "google.com", "github.com",
+            "twitter.com", "x.com", "facebook.com", "instagram.com", "youtube.com",
+            "wikipedia.org", "crunchbase.com", "ambitionbox.com", "reddit.com", "medium.com"
+        )
+    }
+
+    private fun searchGitHubOrgEmail(company: String): List<ReferralCandidate> {
+        val q = URLEncoder.encode("$company type:org", StandardCharsets.UTF_8.name())
+        val req = Request.Builder()
+            .url("https://api.github.com/search/users?q=$q&per_page=1")
+            .addHeader("Accept", "application/vnd.github+json")
+            .addHeader("User-Agent", "JobPilot-Android")
+            .get()
+            .build()
+        val login = httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val raw = resp.body?.string().orEmpty()
+            val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return emptyList()
+            root["items"]?.jsonArray?.firstOrNull()?.jsonObject?.get("login")?.jsonPrimitive?.contentOrNull
+        } ?: return emptyList()
+
+        val orgReq = Request.Builder()
+            .url("https://api.github.com/users/$login")
+            .addHeader("Accept", "application/vnd.github+json")
+            .addHeader("User-Agent", "JobPilot-Android")
+            .get()
+            .build()
+        httpClient.newCall(orgReq).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val raw = resp.body?.string().orEmpty()
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return emptyList()
+            val email = obj["email"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (email.isBlank() || EmailRecipientValidator.isBlocked(email)) return emptyList()
+            return listOf(
+                ReferralCandidate(
+                    name = "$company Team",
+                    title = "Public GitHub Org Contact",
+                    company = company,
+                    linkedInUrl = "",
+                    email = email,
+                    source = "GitHub Org",
+                    snippet = "Public email on github.com/$login"
+                )
+            )
+        }
+    }
+
     private fun scrapeCompanyTeamEmails(domain: String, company: String): List<ReferralCandidate> {
-        val paths = listOf("/about", "/team", "/contact", "/careers")
+        val paths = listOf("", "/careers", "/jobs", "/contact", "/about", "/team")
         val emails = linkedSetOf<String>()
         for (path in paths) {
             runCatching {
@@ -292,10 +450,7 @@ class ReferralFinder(
                     if (!resp.isSuccessful) return@use
                     val html = resp.body?.string().orEmpty()
                     if (html.isBlank()) return@use
-                    val text = Jsoup.parse(html).text()
-                    extractEmailsFromJd(text)
-                        .filter { it.endsWith("@$domain", ignoreCase = true) && !isGenericNonHumanEmail(it) }
-                        .forEach { emails.add(it) }
+                    extractEmailsFromHtml(html, domain).forEach { emails.add(it) }
                 }
             }
             if (emails.size >= 4) break
@@ -305,7 +460,7 @@ class ReferralFinder(
                 name = email.substringBefore('@').replace('.', ' ').replace('_', ' ')
                     .split(' ')
                     .joinToString(" ") { w -> w.replaceFirstChar { it.titlecase(Locale.US) } },
-                title = "Company Contact",
+                title = if (isAllowedHiringMailbox(email)) "Hiring / Careers Mailbox" else "Company Contact",
                 company = company,
                 linkedInUrl = "",
                 email = email,
@@ -484,6 +639,55 @@ class ReferralFinder(
             "sales", "billing", "press", "security", "notifications", "mailer-daemon",
             "contact", "hello", "team"
         )
+
+        private val HIRING_MAILBOX_PREFIXES = setOf(
+            "hr", "careers", "career", "jobs", "talent", "recruiting", "recruitment", "people", "hiring"
+        )
+
+        /**
+         * Pure JVM-testable helper allowing direct company hiring mailboxes (`hr@`, `careers@`,
+         * `jobs@`, `talent@`, `recruiting@`) while never allowing portal/support mailboxes.
+         */
+        fun isAllowedHiringMailbox(email: String): Boolean {
+            val clean = email.trim().lowercase(Locale.US)
+            if (!clean.contains('@')) return false
+            if (EmailRecipientValidator.isBlocked(clean)) return false
+            val prefix = clean.substringBefore('@')
+            return prefix in HIRING_MAILBOX_PREFIXES
+        }
+
+        /**
+         * Pure JVM-testable HTML extractor parsing both `a[href^="mailto:"]` links AND visible text
+         * emails on a company domain, keeping hiring mailboxes and named employees while dropping
+         * blocked portal/support addresses.
+         */
+        fun extractEmailsFromHtml(html: String, domain: String): List<String> {
+            if (html.isBlank()) return emptyList()
+            val doc = Jsoup.parse(html)
+            val found = linkedSetOf<String>()
+            val emailRegex = Regex("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}")
+
+            doc.select("a[href^=mailto:]").forEach { el ->
+                val raw = el.attr("href")
+                    .removePrefix("mailto:")
+                    .substringBefore('?')
+                    .trim()
+                    .lowercase(Locale.US)
+                if (raw.contains('@')) found.add(raw)
+            }
+            emailRegex.findAll(doc.text()).forEach { m ->
+                found.add(m.value.trim().trimEnd('.', ',', ';').lowercase(Locale.US))
+            }
+
+            val cleanDomain = domain.trim().lowercase(Locale.US)
+            return found.filter { email ->
+                !email.endsWith(".png") && !email.endsWith(".jpg") &&
+                    !email.contains("example.com") && !email.contains("sentry.io") &&
+                    !EmailRecipientValidator.isBlocked(email) &&
+                    (cleanDomain.isBlank() || email.endsWith("@$cleanDomain", ignoreCase = true)) &&
+                    (!isGenericNonHumanEmail(email) || isAllowedHiringMailbox(email))
+            }
+        }
 
         /**
          * Pure JVM-testable check rejecting non-human/generic role mailboxes.

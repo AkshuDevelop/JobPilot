@@ -799,7 +799,9 @@ fun JobPilotApp(container: AppContainer) {
                         company = targetJob.company,
                         roleHint = targetJob.title,
                         jobContactEmail = targetJob.contactEmail,
-                        jobContactName = targetJob.contactName
+                        jobContactName = targetJob.contactName,
+                        jobDescription = targetJob.description,
+                        jobUrl = targetJob.url
                     )
                 },
                 aiRouter = container.aiRouter,
@@ -836,7 +838,9 @@ fun JobPilotApp(container: AppContainer) {
                         company = company,
                         roleHint = roleHint,
                         jobContactEmail = contactEmail,
-                        jobContactName = contactName
+                        jobContactName = contactName,
+                        jobDescription = job.description,
+                        jobUrl = job.url
                     )
                 },
                 onOpenLinkedInAuthenticated = { url ->

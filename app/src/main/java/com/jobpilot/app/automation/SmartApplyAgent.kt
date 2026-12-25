@@ -76,11 +76,21 @@ class SmartApplyAgent(
             }
 
             val snapshotJson = controller.capturePageSnapshot()
+            val domCount = extractDomElementCount(snapshotJson)
             val currentUrl = extractSnapshotField(snapshotJson, "url")
             if (currentUrl.isNotBlank() && currentUrl != lastUrl) {
                 if (lastUrl.isNotBlank()) clickSignatures.clear()
                 lastUrl = currentUrl
             }
+
+            onStep(
+                AgentStepEvent(
+                    step = step,
+                    maxSteps = safeMax,
+                    actionType = "scan",
+                    detail = "Step $step/$safeMax · $domCount controls · Planning..."
+                )
+            )
 
             val prompt = buildStepPrompt(
                 step = step,
@@ -94,7 +104,7 @@ class SmartApplyAgent(
                 platformHint = platformHint
             )
 
-            val rawResponse = aiRouter.generateJsonCompletion(
+            var rawResponse = aiRouter.generateJsonCompletion(
                 systemPrompt = AGENT_SYSTEM_PROMPT,
                 userPrompt = prompt,
                 temperature = 0.1
@@ -104,11 +114,46 @@ class SmartApplyAgent(
                 return AgentResult(false, msg, step, totalActions)
             }
 
-            val actions = parseActionsJson(rawResponse)
+            var actions = parseActionsJson(rawResponse)
             if (actions.isEmpty()) {
-                val msg = "Agent returned no further actions."
+                // Retry once after brief SPA hydration delay before falling back.
+                delay(700L)
+                val retrySnapshot = controller.capturePageSnapshot()
+                val retryPrompt = buildStepPrompt(
+                    step = step,
+                    maxSteps = safeMax,
+                    snapshotJson = retrySnapshot,
+                    job = job,
+                    profile = profile,
+                    resume = resume,
+                    realName = realName,
+                    history = history.takeLast(8),
+                    platformHint = platformHint
+                )
+                rawResponse = aiRouter.generateJsonCompletion(
+                    systemPrompt = AGENT_SYSTEM_PROMPT,
+                    userPrompt = retryPrompt,
+                    temperature = 0.05
+                ).getOrDefault("")
+                actions = parseActionsJson(rawResponse)
+            }
+
+            if (actions.isEmpty()) {
+                // Deterministic fallback: fill known profile/resume fields directly & surface modal.
+                val fallbackMap = SmartApplyAutofillHelper.buildRichFieldMap(profile, resume, job)
+                var fallbackFilled = 0
+                if (fallbackMap.isNotEmpty()) {
+                    fallbackFilled = controller.autofillSuspend(fallbackMap)
+                    totalActions += fallbackFilled
+                }
+                controller.ensureModalVisibleAndScrollSubmit()
+                val msg = if (fallbackFilled > 0) {
+                    "Step $step/$safeMax · $domCount controls · Fallback filled $fallbackFilled field(s). Review & tap Submit."
+                } else {
+                    "Step $step/$safeMax · $domCount controls · No further actions returned."
+                }
                 onStep(AgentStepEvent(step, safeMax, "done", msg, finished = true))
-                return AgentResult(false, msg, step, totalActions)
+                return AgentResult(fallbackFilled > 0, msg, step, totalActions)
             }
 
             for (action in actions) {
@@ -144,7 +189,8 @@ class SmartApplyAgent(
                         totalActions++
                         val detail = action.reason.ifBlank { "Clicked element #${action.idx}" }
                         history += "step $step: click(${action.idx}) -> ${if (ok) "ok" else "miss"} ($detail)"
-                        onStep(AgentStepEvent(step, safeMax, "click", detail))
+                        controller.ensureModalVisibleAndScrollSubmit()
+                        onStep(AgentStepEvent(step, safeMax, "click", "Step $step/$safeMax · $domCount controls · $detail"))
                         delay(1100L)
                     }
 
@@ -159,7 +205,8 @@ class SmartApplyAgent(
                             }
                         }
                         history += "step $step: $actionType(${action.idx}, '${action.value.take(30)}') -> ${if (ok) "ok" else "miss"}"
-                        onStep(AgentStepEvent(step, safeMax, actionType, detail))
+                        controller.ensureModalVisibleAndScrollSubmit()
+                        onStep(AgentStepEvent(step, safeMax, actionType, "Step $step/$safeMax · $domCount controls · $detail"))
                         delay(if (actionType.equals("select_option", ignoreCase = true)) 450L else 200L)
                     }
                 }
@@ -260,6 +307,20 @@ class SmartApplyAgent(
          */
         fun isRepeatedClickLoop(history: List<String>, signature: String): Boolean {
             return history.count { it == signature } >= 2
+        }
+
+        /**
+         * Pure JVM-testable helper returning the interactive element count inside a DOM snapshot JSON.
+         */
+        fun extractDomElementCount(snapshotJson: String): Int {
+            if (snapshotJson.isBlank()) return 0
+            val parser = Json { ignoreUnknownKeys = true; isLenient = true }
+            return runCatching {
+                parser.parseToJsonElement(snapshotJson)
+                    .jsonObject["interactiveElements"]
+                    ?.jsonArray
+                    ?.size ?: 0
+            }.getOrDefault(0)
         }
     }
 }

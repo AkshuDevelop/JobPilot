@@ -174,6 +174,10 @@ class JobPilotRepository(
 
                 val cleanTitle = item.title.trim().ifBlank { "Untitled Role" }
                 val cleanCompany = item.company.trim()
+                // Never ingest placeholder/unresolvable company names like "Company" or "Unknown".
+                if (JdPageFetcher.isPlaceholderCompany(cleanCompany)) {
+                    continue
+                }
                 val cleanSource = item.source.trim().ifBlank { "Web" }
                 val cleanUrl = item.url.trim()
                 val cleanDesc = item.description.trim()
@@ -315,7 +319,10 @@ class JobPilotRepository(
         val allJobs = jobDao.getAllJobs()
         var purged = 0
         for (job in allJobs) {
-            if (!JobUrlFilter.isIndividualJobUrl(job.url, job.title)) {
+            val badUrl = !JobUrlFilter.isIndividualJobUrl(job.url, job.title)
+            val badCompany = JdPageFetcher.isPlaceholderCompany(job.company)
+            val closedMarker = JdPageFetcher.detectClosedReason(job.description)
+            if (badUrl || badCompany || closedMarker.isNotBlank()) {
                 jobDao.deleteById(job.id)
                 purged++
             }
@@ -440,10 +447,19 @@ class JobPilotRepository(
 
         val insertedJobs = ingestDiscoveredJobsReturning(collected)
         // Best-effort full JD enrichment for the top 5 newly ingested jobs
-        val enrichedTop = insertedJobs.sortedByDescending { it.matchScore }.take(5).map { job ->
+        val enrichedTop = insertedJobs.sortedByDescending { it.matchScore }.take(5).mapNotNull { job ->
             if (job.url.isNotBlank() && job.description.length < 400) {
                 val cookies = runCatching { CookieManager.getInstance().getCookie(job.url).orEmpty() }.getOrDefault("")
                 val details = jdPageFetcher.fetchFullJobPage(job.url, cookies)
+                if (details?.isClosed == true) {
+                    jobDao.deleteById(job.id)
+                    return@mapNotNull null
+                }
+                val resolvedCompany = when {
+                    details != null && !JdPageFetcher.isPlaceholderCompany(details.companyName) &&
+                        JdPageFetcher.isPlaceholderCompany(job.company) -> details.companyName
+                    else -> job.company
+                }
                 val fullText = when {
                     details != null && !details.isJsShellOnly && details.fullDescription.length > job.description.length ->
                         details.fullDescription
@@ -451,9 +467,10 @@ class JobPilotRepository(
                         renderedJdFetcher?.invoke(job.url)?.takeIf { it.length > job.description.length }
                     else -> null
                 }
-                if (fullText != null) {
+                if (fullText != null || resolvedCompany != job.company) {
                     val updated = job.copy(
-                        description = fullText,
+                        company = resolvedCompany,
+                        description = fullText ?: job.description,
                         location = job.location.ifBlank { details?.location.orEmpty() },
                         contactEmail = job.contactEmail.ifBlank { details?.contactEmails?.firstOrNull().orEmpty() },
                         updatedAt = System.currentTimeMillis()

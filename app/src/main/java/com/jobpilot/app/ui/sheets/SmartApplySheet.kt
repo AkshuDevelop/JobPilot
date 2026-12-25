@@ -88,6 +88,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Full-screen Dialog (NOT ModalBottomSheet) so vertical WebView scrolling is never stolen
@@ -160,11 +161,13 @@ fun SmartApplySheet(
     var suggestedEmail by remember(job.id) { mutableStateOf<String?>(null) }
     var isFindingSuggestedEmail by remember(job.id) { mutableStateOf(false) }
 
-    // Agentic Smart Apply step tracking (bottom step/pause pill)
+    // Agentic Smart Apply step tracking (live 1-line compact step pill)
     var agentStep by remember { mutableIntStateOf(0) }
     var agentMaxSteps by remember { mutableIntStateOf(10) }
     var agentStatus by remember { mutableStateOf<String?>(null) } // "running" | "paused" | "done" | "error" | null
+    var agentStepLog by remember { mutableStateOf("") }
     var isAgentRunning by remember { mutableStateOf(false) }
+    val stopAgentRequested = remember { AtomicBoolean(false) }
     var isWebViewExpanded by remember { mutableStateOf(false) }
     var filledFieldCount by remember { mutableIntStateOf(0) }
     var hasVisibleSubmit by remember { mutableStateOf(false) }
@@ -441,14 +444,17 @@ fun SmartApplySheet(
                         isLoading = isFilling,
                         onClick = {
                             if (isAgentRunning) {
+                                stopAgentRequested.set(true)
                                 isAgentRunning = false
                                 return@PrimaryPillButton
                             }
                             if (portalPlatform != null && job.url.isNotBlank()) {
+                                stopAgentRequested.set(false)
+                                isAgentRunning = true
+                                agentStatus = "running"
+                                agentStep = 0
+                                agentStepLog = "Starting agent..."
                                 scope.launch {
-                                    isAgentRunning = true
-                                    agentStatus = "running"
-                                    agentStep = 0
                                     val agent = SmartApplyAgent(aiRouter, json)
                                     val result = agent.run(
                                         controller = controller,
@@ -459,6 +465,7 @@ fun SmartApplySheet(
                                         onStep = { event ->
                                             agentStep = event.step
                                             agentMaxSteps = event.maxSteps
+                                            agentStepLog = event.detail
                                             agentStatus = when {
                                                 event.finished -> "done"
                                                 event.error -> "error"
@@ -468,12 +475,12 @@ fun SmartApplySheet(
                                                 filledFieldCount++
                                             }
                                             controller.ensureModalVisibleAndScrollSubmit()
-                                            onStatusMessage(event.detail)
                                         },
-                                        shouldStop = { !isAgentRunning },
+                                        shouldStop = { stopAgentRequested.get() },
                                         platform = portalPlatform
                                     )
                                     isAgentRunning = false
+                                    agentStepLog = result.summary
                                     controller.ensureModalVisibleAndScrollSubmit()
                                     controller.hasVisibleSubmitButton { visible ->
                                         hasVisibleSubmit = visible
@@ -555,6 +562,34 @@ fun SmartApplySheet(
                         },
                         modifier = Modifier.weight(0.7f)
                     )
+                }
+
+                if (!isWebViewExpanded && agentStepLog.isNotBlank() && agentStatus != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.tile)
+                            .border(0.75.dp, colors.borderStrong, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isAgentRunning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.8.dp,
+                                color = colors.cta
+                            )
+                        }
+                        Text(
+                            text = agentStepLog,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (agentStatus == "error") colors.amber else colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 if (progress in 1..99) {
