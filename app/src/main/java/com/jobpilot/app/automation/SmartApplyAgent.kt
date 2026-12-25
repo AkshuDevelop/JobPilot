@@ -48,12 +48,12 @@ class SmartApplyAgent(
         job: JobEntity,
         profile: ApplicantProfile,
         resume: ResumeProfileData?,
-        maxSteps: Int = 10,
+        maxSteps: Int = 25,
         onStep: (AgentStepEvent) -> Unit,
         shouldStop: () -> Boolean,
         platform: SmartApplyPlaybook.Platform? = null
     ): AgentResult {
-        val safeMax = maxSteps.coerceIn(1, 15)
+        val safeMax = maxSteps.coerceIn(1, 30)
         val history = mutableListOf<String>()
         val clickSignatures = mutableListOf<String>()
         var totalActions = 0
@@ -78,6 +78,15 @@ class SmartApplyAgent(
             val snapshotJson = controller.capturePageSnapshot()
             val domCount = extractDomElementCount(snapshotJson)
             val currentUrl = extractSnapshotField(snapshotJson, "url")
+            val currentHash = extractSnapshotField(snapshotJson, "pageHash")
+            val hasNextOrApply = extractSnapshotField(snapshotJson, "hasVisibleNextOrApply")
+                .equals("true", ignoreCase = true)
+            val isConfirmed = isConfirmationPage(snapshotJson)
+            if (isConfirmed) {
+                val msg = "Application confirmation detected on page!"
+                onStep(AgentStepEvent(step, safeMax, "done", msg, finished = true))
+                return AgentResult(true, msg, step, totalActions)
+            }
             if (currentUrl.isNotBlank() && currentUrl != lastUrl) {
                 if (lastUrl.isNotBlank()) clickSignatures.clear()
                 lastUrl = currentUrl
@@ -139,7 +148,7 @@ class SmartApplyAgent(
             }
 
             if (actions.isEmpty()) {
-                // Deterministic fallback: fill known profile/resume fields directly & surface modal.
+                // Deterministic fallback: fill known profile/resume fields directly & try Next/Apply.
                 val fallbackMap = SmartApplyAutofillHelper.buildRichFieldMap(profile, resume, job)
                 var fallbackFilled = 0
                 if (fallbackMap.isNotEmpty()) {
@@ -147,6 +156,22 @@ class SmartApplyAgent(
                     totalActions += fallbackFilled
                 }
                 controller.ensureModalVisibleAndScrollSubmit()
+                if (hasNextOrApply && !isConfirmed && step < safeMax) {
+                    val moved = controller.clickNextStepSuspend()
+                    if (moved) {
+                        totalActions++
+                        onStep(
+                            AgentStepEvent(
+                                step,
+                                safeMax,
+                                "click",
+                                "Step $step/$safeMax · $domCount controls · Fallback filled $fallbackFilled & clicked Next, waiting for next page..."
+                            )
+                        )
+                        controller.waitForPageChange(currentHash, currentUrl, timeoutMs = 7500L)
+                        continue
+                    }
+                }
                 val msg = if (fallbackFilled > 0) {
                     "Step $step/$safeMax · $domCount controls · Fallback filled $fallbackFilled field(s). Review & tap Submit."
                 } else {
@@ -166,6 +191,23 @@ class SmartApplyAgent(
                 val actionType = SmartApplyPlaybook.normalizeActionType(action.type)
                 when (actionType) {
                     "done" -> {
+                        // Do not stop prematurely if a Next/Apply button is visible and no confirmation text exists.
+                        if (!isConfirmed && hasNextOrApply && step < safeMax) {
+                            val moved = controller.clickNextStepSuspend()
+                            if (moved) {
+                                totalActions++
+                                onStep(
+                                    AgentStepEvent(
+                                        step,
+                                        safeMax,
+                                        "click",
+                                        "Step $step/$safeMax · $domCount controls · Advancing to next page..."
+                                    )
+                                )
+                                controller.waitForPageChange(currentHash, currentUrl, timeoutMs = 7500L)
+                                continue
+                            }
+                        }
                         val msg = action.reason.ifBlank { "Application flow completed." }
                         onStep(AgentStepEvent(step, safeMax, "done", msg, finished = true))
                         return AgentResult(true, msg, step, totalActions)
@@ -189,9 +231,9 @@ class SmartApplyAgent(
                         totalActions++
                         val detail = action.reason.ifBlank { "Clicked element #${action.idx}" }
                         history += "step $step: click(${action.idx}) -> ${if (ok) "ok" else "miss"} ($detail)"
+                        onStep(AgentStepEvent(step, safeMax, "click", "Step $step/$safeMax · $domCount controls · $detail (waiting for page...)"))
+                        controller.waitForPageChange(currentHash, currentUrl, timeoutMs = 7500L)
                         controller.ensureModalVisibleAndScrollSubmit()
-                        onStep(AgentStepEvent(step, safeMax, "click", "Step $step/$safeMax · $domCount controls · $detail"))
-                        delay(1100L)
                     }
 
                     "fill", "select_option", "attach_pdf" -> {
@@ -254,8 +296,8 @@ class SmartApplyAgent(
             history.forEach { appendLine("- $it") }
             appendLine()
         }
-        appendLine("=== CURRENT PAGE SNAPSHOT (JSON) ===")
-        appendLine(snapshotJson.take(9000))
+        appendLine("=== CURRENT PAGE SNAPSHOT (JSON + FORM HTML) ===")
+        appendLine(snapshotJson.take(14_000))
         appendLine()
         appendLine("Return ONLY a JSON object: {\"actions\":[{\"type\":\"fill|select_option|click|attach_pdf|done|blocked\",\"idx\":0,\"value\":\"\",\"reason\":\"short description\"}]}")
     }
@@ -270,10 +312,11 @@ class SmartApplyAgent(
         private const val AGENT_SYSTEM_PROMPT =
             "You are an autonomous Android job-application browser agent. Output strict JSON only: " +
                 "{\"actions\":[{\"type\":\"fill|select_option|click|attach_pdf|done|blocked\",\"idx\":<int>,\"value\":\"<str>\",\"reason\":\"<short>\"}]}. " +
-                "Fill all visible truthful fields in one batch before clicking Next/Apply/Submit. " +
-                "Use attach_pdf for file/resume upload inputs. " +
-                "Return blocked if a CAPTCHA, OTP, or login wall blocks progress. " +
-                "Return done once the application confirmation appears. Never invent personal data."
+                "Read formHtmlSummary AND interactiveElements carefully to understand every question on the page. " +
+                "Fill ALL unfilled visible truthful fields in one batch, attach_pdf for resume uploads, then click Next/Continue/Review/Apply/Easy Apply. " +
+                "NEVER stop early or return done while a Next/Continue/Apply button or unfilled question remains — keep advancing page by page. " +
+                "Only return done once the final Submit button is ready for user review or application confirmation appears. " +
+                "Return blocked ONLY if a CAPTCHA, OTP, or login wall strictly blocks progress. Never invent personal data."
 
         /**
          * Pure JVM-testable parser supporting both `{"actions":[...]}` and raw `[...]` JSON arrays.
@@ -307,6 +350,22 @@ class SmartApplyAgent(
          */
         fun isRepeatedClickLoop(history: List<String>, signature: String): Boolean {
             return history.count { it == signature } >= 2
+        }
+
+        /**
+         * Pure JVM-testable check detecting whether the snapshot shows an application confirmation page.
+         */
+        fun isConfirmationPage(snapshotJson: String): Boolean {
+            if (snapshotJson.isBlank()) return false
+            val lower = snapshotJson.lowercase(Locale.US)
+            return listOf(
+                "thank you for applying",
+                "application submitted",
+                "application has been sent",
+                "application received",
+                "your application was sent",
+                "successfully applied"
+            ).any { it in lower }
         }
 
         /**

@@ -84,6 +84,12 @@ object SmartApplyPlaybook {
             urlContains = listOf("docs.google.com/forms", "forms.gle"),
             systemHint = "GOOGLE FORMS: Text/paragraph/textarea inputs, multiple-choice and dropdown questions. Fill each question, then pause before the final 'Submit' button so the user can confirm.",
             notes = listOf("Text / paragraph / textarea", "Multiple-choice / dropdown", "Pause before Submit")
+        ),
+        Platform(
+            name = "Instahyre",
+            urlContains = listOf("instahyre.com"),
+            systemHint = "INSTAHYRE: Click 'Apply' on the opportunity card/page. If a modal opens asking for experience, notice period, CTC, or resume upload, fill every field truthfully and pause before final Submit.",
+            notes = listOf("Apply button", "Modal questions", "Resume upload")
         )
     )
 

@@ -239,10 +239,92 @@ object JobValidityChecker {
         "(?:,\\s*|\\b)(CA|NY|TX|WA|MA)(?:\\b|\\s*$)"
     )
 
+    private val INDIAN_CITY_NAMES = listOf(
+        "mumbai", "navi mumbai", "thane", "pune",
+        "bangalore", "bengaluru", "whitefield", "electronic city", "mysore", "mysuru",
+        "hyderabad", "secunderabad", "gachibowli", "hitec city",
+        "chennai", "coimbatore", "madurai",
+        "kolkata", "salt lake",
+        "ahmedabad", "gandhinagar", "surat", "vadodara", "rajkot",
+        "jaipur", "udaipur", "jodhpur",
+        "kochi", "cochin", "trivandrum", "thiruvananthapuram", "kozhikode",
+        "indore", "bhopal", "nagpur", "nashik",
+        "chandigarh", "mohali", "panchkula", "ludhiana", "amritsar",
+        "lucknow", "kanpur", "varanasi", "prayagraj",
+        "bhubaneswar", "patna", "ranchi", "guwahati", "dehradun",
+        "delhi", "new delhi", "gurgaon", "gurugram", "noida", "greater noida", "faridabad", "ghaziabad"
+    )
+
+    private val ONSITE_CONTEXT_REGEX = Regex(
+        "\\b(on[- ]?site|in[- ]?office|work from office|wfo|office[- ]?based|hybrid|5 days a week|five days a week|relocate to|based in|location\\s*[:\\-])\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Pure detector returning a conflicting Indian city when a role requires in-office / on-site /
+     * hybrid presence (or explicitly lists a city in location/title) outside [expandedPreferred].
+     * Returns null when the city matches [expandedPreferred] or no conflicting office city is found.
+     */
+    fun detectConflictingOfficeCity(
+        title: String,
+        location: String,
+        description: String,
+        expandedPreferred: List<String>
+    ): String? {
+        if (expandedPreferred.isEmpty()) return null
+        val prefSet = expandedPreferred.map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }.toSet()
+        if (prefSet.isEmpty()) return null
+
+        val locLower = location.lowercase(Locale.US)
+        val titleLower = title.lowercase(Locale.US)
+        val descLower = description.lowercase(Locale.US)
+
+        // Check if ANY preferred city is explicitly mentioned in location or title.
+        val locationHasPreferred = prefSet.any { it in locLower }
+        val titleHasPreferred = prefSet.any { it in titleLower }
+
+        // 1. Explicit non-preferred Indian city in location (when no preferred city is listed).
+        if (locLower.isNotBlank() && !locationHasPreferred) {
+            val found = INDIAN_CITY_NAMES.firstOrNull { city ->
+                city !in prefSet && Regex("\\b${Regex.escape(city)}\\b").containsMatchIn(locLower)
+            }
+            if (found != null) return found
+        }
+
+        // 2. Explicit non-preferred Indian city in title (when no preferred city is listed).
+        if (!locationHasPreferred && !titleHasPreferred) {
+            val foundInTitle = INDIAN_CITY_NAMES.firstOrNull { city ->
+                city !in prefSet && Regex("\\b${Regex.escape(city)}\\b").containsMatchIn(titleLower)
+            }
+            if (foundInTitle != null) return foundInTitle
+        }
+
+        // 3. Description demands on-site / in-office / hybrid presence in a non-preferred Indian city
+        //    (catches jobs tagged "India" or even "Remote" whose JD actually says "In-office in Mumbai").
+        if (ONSITE_CONTEXT_REGEX.containsMatchIn(descLower) || ONSITE_CONTEXT_REGEX.containsMatchIn(locLower)) {
+            val descHasPreferredOffice = prefSet.any { city ->
+                Regex("\\b${Regex.escape(city)}\\b").containsMatchIn(descLower)
+            }
+            if (!descHasPreferredOffice && !locationHasPreferred) {
+                // Scan a window around each onsite/in-office keyword for a conflicting city name.
+                ONSITE_CONTEXT_REGEX.findAll(descLower).forEach { match ->
+                    val start = (match.range.first - 40).coerceAtLeast(0)
+                    val end = (match.range.last + 80).coerceAtMost(descLower.length)
+                    val window = descLower.substring(start, end)
+                    val conflict = INDIAN_CITY_NAMES.firstOrNull { city ->
+                        city !in prefSet && Regex("\\b${Regex.escape(city)}\\b").containsMatchIn(window)
+                    }
+                    if (conflict != null) return conflict
+                }
+            }
+        }
+        return null
+    }
+
     /**
      * Pure strict city filter: non-remote postings with an explicit city must match at least
-     * one city from [expandedPreferred] (e.g. non-remote Chennai is rejected when only Delhi
-     * + nearby Gurgaon/Noida/Faridabad/Ghaziabad are selected).
+     * one city from [expandedPreferred] (e.g. non-remote Chennai/Mumbai/Bangalore is rejected
+     * when only Delhi + nearby Gurgaon/Noida/Faridabad/Ghaziabad are selected).
      */
     fun isStrictCityMatch(
         location: String,
@@ -251,21 +333,36 @@ object JobValidityChecker {
         includeRemote: Boolean
     ): Boolean {
         val locLower = location.lowercase(Locale.US).trim()
-        val jobIsRemote = isRemote ||
-            "remote" in locLower || "work from home" in locLower || "wfh" in locLower || "anywhere" in locLower
-        if (jobIsRemote && includeRemote) return true
+        val hasOnsiteKeyword = ONSITE_CONTEXT_REGEX.containsMatchIn(locLower)
+        val jobIsRemote = !hasOnsiteKeyword && (
+            isRemote ||
+                "remote" in locLower || "work from home" in locLower || "wfh" in locLower || "anywhere" in locLower
+            )
         if (expandedPreferred.isEmpty()) return true
+        // If location explicitly names a preferred city, always allow.
+        if (expandedPreferred.any { city ->
+                val c = city.trim().lowercase(Locale.US)
+                c.isNotBlank() && c in locLower
+            }
+        ) {
+            return true
+        }
+        // If location explicitly names another Indian city, reject when not truly remote.
+        val hasOtherIndianCity = INDIAN_CITY_NAMES.any { city ->
+            Regex("\\b${Regex.escape(city)}\\b").containsMatchIn(locLower)
+        }
+        if (hasOtherIndianCity && !jobIsRemote) {
+            return false
+        }
+        if (jobIsRemote && includeRemote) return true
         if (locLower.isBlank() ||
             locLower == "india" ||
             locLower == "pan india" ||
             "multiple locations" in locLower
         ) {
-            return true
+            return includeRemote
         }
-        return expandedPreferred.any { city ->
-            val c = city.trim().lowercase(Locale.US)
-            c.isNotBlank() && c in locLower
-        }
+        return false
     }
 
     /**
@@ -281,7 +378,8 @@ object JobValidityChecker {
         includeRemote: Boolean = true,
         selectedSeniorities: Set<String> = emptySet(),
         selectedJobTypes: Set<String> = emptySet(),
-        expandNearby: Boolean = true
+        expandNearby: Boolean = true,
+        isRemote: Boolean = false
     ): GateResult {
         val titleLower = title.lowercase(Locale.US)
         val locLower = location.lowercase(Locale.US)
@@ -308,7 +406,12 @@ object JobValidityChecker {
                     preferredLocations.joinToString(","),
                     expandNearby
                 )
-                val jobIsRemote = "remote" in locLower || "work from home" in locLower || "wfh" in locLower
+                val conflictingCity = detectConflictingOfficeCity(title, location, description, expanded)
+                if (conflictingCity != null) {
+                    return GateResult(false, "In-office outside preferred city ($conflictingCity)")
+                }
+                val jobIsRemote = isRemote ||
+                    "remote" in locLower || "work from home" in locLower || "wfh" in locLower
                 if (!isStrictCityMatch(location, jobIsRemote, expanded, includeRemote)) {
                     return GateResult(false, "Outside selected cities")
                 }

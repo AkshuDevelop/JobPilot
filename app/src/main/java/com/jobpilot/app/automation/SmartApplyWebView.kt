@@ -354,11 +354,12 @@ class SmartApplyController {
     }
 
     /**
-     * Captures a compact interactive DOM snapshot (`{url, title, visibleTextSnippet, interactiveElements}`)
-     * and assigns stable `data-jp-idx` attributes so [SmartApplyAgent] can click/fill/select accurately.
+     * Captures a compact interactive DOM snapshot (`{url, title, pageHash, hasVisibleNextOrApply,
+     * visibleTextSnippet, formHtmlSummary, interactiveElements}`) and assigns stable `data-jp-idx`
+     * attributes so [SmartApplyAgent] can understand the full page and click/fill/select accurately.
      */
     suspend fun capturePageSnapshot(): String {
-        val wv = webView ?: return """{"url":"","title":"","visibleTextSnippet":"","interactiveElements":[]}"""
+        val wv = webView ?: return """{"url":"","title":"","pageHash":"","hasVisibleNextOrApply":false,"visibleTextSnippet":"","formHtmlSummary":"","interactiveElements":[]}"""
         return suspendCancellableCoroutine { cont ->
             wv.evaluateJavascript(CAPTURE_SNAPSHOT_JS) { raw ->
                 val decoded = if (raw != null && raw.startsWith("\"")) {
@@ -369,6 +370,33 @@ class SmartApplyController {
                 if (cont.isActive) cont.resume(if (decoded == "null") "{}" else decoded)
             }
         }
+    }
+
+    /**
+     * Actively waits after clicking a button (`Apply`, `Easy Apply`, `Next`, `Continue`, `Review`)
+     * until the URL or visible DOM/modal changes (or [timeoutMs] expires).
+     */
+    suspend fun waitForPageChange(
+        previousHash: String,
+        previousUrl: String,
+        timeoutMs: Long = 7500L
+    ): Boolean {
+        val started = System.currentTimeMillis()
+        // Initial short yield so JS click handlers can fire & start navigation/modal animation.
+        delay(550L)
+        while (System.currentTimeMillis() - started < timeoutMs) {
+            val snap = capturePageSnapshot()
+            val curHash = runCatching { JSONObject(snap).optString("pageHash", "") }.getOrDefault("")
+            val curUrl = runCatching { JSONObject(snap).optString("url", "") }.getOrDefault("")
+            if ((curUrl.isNotBlank() && curUrl != previousUrl) ||
+                (curHash.isNotBlank() && curHash != previousHash)
+            ) {
+                delay(450L)
+                return true
+            }
+            delay(450L)
+        }
+        return false
     }
 
     /**
@@ -503,6 +531,13 @@ class SmartApplyController {
             onResult(raw?.trim()?.equals("true", ignoreCase = true) == true)
         }
     }
+
+    suspend fun clickNextStepSuspend(): Boolean =
+        suspendCancellableCoroutine { cont ->
+            clickNextStep { clicked ->
+                if (cont.isActive) cont.resume(clicked)
+            }
+        }
 
     /**
      * Fills matching form fields, resets React `_valueTracker`, and dispatches
@@ -822,7 +857,7 @@ class SmartApplyController {
               const items = [];
               let idx = 0;
               for (const el of els) {
-                if (idx >= 70) break;
+                if (idx >= 90) break;
                 const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 1, height: 1 };
                 const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
                 if (el.disabled || (style && (style.display === 'none' || style.visibility === 'hidden'))) continue;
@@ -838,36 +873,64 @@ class SmartApplyController {
                   if (lbl) label = lbl.innerText || lbl.textContent;
                 }
                 if (!label) {
-                  const item = el.closest && el.closest('[role="listitem"], [data-params]');
+                  const item = el.closest && el.closest('label, [role="listitem"], [data-params], .fb-dash-form-element, .form-group, fieldset');
                   if (item) {
-                    const h = item.querySelector('[role="heading"]');
+                    const h = item.querySelector('[role="heading"], legend, label, .fb-dash-form-element__label');
                     if (h) label = h.innerText || h.textContent;
+                    else if (item.tagName === 'LABEL') label = item.innerText || item.textContent;
                   }
                 }
                 if (!label) {
                   label = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder'))) || el.name || '';
                 }
-                const text = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+                const text = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+                const curVal = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+                  ? String(el.value || '').trim().slice(0, 80) : '';
                 const entry = {
                   idx: idx,
                   tag: el.tagName.toLowerCase(),
                   type: type || '',
                   role: (el.getAttribute && el.getAttribute('role')) || '',
-                  label: (label || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+                  label: (label || '').replace(/\s+/g, ' ').trim().slice(0, 80),
                   text: text
                 };
+                if (curVal) entry.value = curVal;
+                if (type === 'checkbox' || type === 'radio') entry.checked = !!el.checked;
+                if (el.required || (el.getAttribute && el.getAttribute('aria-required') === 'true')) entry.required = true;
                 if (el.tagName === 'SELECT') {
-                  entry.options = Array.from(el.options || []).slice(0, 10).map(o => (o.text || o.value || '').trim()).filter(Boolean);
+                  entry.options = Array.from(el.options || []).slice(0, 12).map(o => (o.text || o.value || '').trim()).filter(Boolean);
                 }
                 items.push(entry);
                 idx++;
               }
+              const nextOrApplyPattern = /\b(easy apply|apply now|apply|next|next step|continue|review|save & continue|save and continue|proceed)\b/i;
+              const hasVisibleNextOrApply = items.some(it =>
+                (it.tag === 'button' || it.tag === 'a' || it.role === 'button') &&
+                nextOrApplyPattern.test((it.text || '') + ' ' + (it.label || ''))
+              );
+              const rootContainer = document.querySelector('[role="dialog"], .artdeco-modal, .jobs-easy-apply-modal, [aria-modal="true"], form, main') || document.body;
+              let formHtmlSummary = '';
+              try {
+                if (rootContainer) {
+                  const clone = rootContainer.cloneNode(true);
+                  clone.querySelectorAll('script, style, svg, path, noscript, img, video, iframe').forEach(n => n.remove());
+                  formHtmlSummary = (clone.innerHTML || '')
+                    .replace(/<!--[\s\S]*?-->/g, '')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .slice(0, 4500);
+                }
+              } catch (_) {}
               const snippet = (document.body && document.body.innerText ? document.body.innerText : '')
-                .replace(/\s+/g, ' ').trim().slice(0, 700);
+                .replace(/\s+/g, ' ').trim().slice(0, 900);
+              const pageHash = (location.href || '') + '|' + items.length + '|' + snippet.slice(0, 120);
               return JSON.stringify({
                 url: location.href || '',
                 title: document.title || '',
+                pageHash: pageHash,
+                hasVisibleNextOrApply: hasVisibleNextOrApply,
                 visibleTextSnippet: snippet,
+                formHtmlSummary: formHtmlSummary,
                 interactiveElements: items
               });
             })();

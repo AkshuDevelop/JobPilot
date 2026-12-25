@@ -448,12 +448,12 @@ fun SmartApplySheet(
                                 isAgentRunning = false
                                 return@PrimaryPillButton
                             }
-                            if (portalPlatform != null && job.url.isNotBlank()) {
+                            if (job.url.isNotBlank()) {
                                 stopAgentRequested.set(false)
                                 isAgentRunning = true
                                 agentStatus = "running"
                                 agentStep = 0
-                                agentStepLog = "Starting agent..."
+                                agentStepLog = "Scanning full page HTML..."
                                 scope.launch {
                                     val agent = SmartApplyAgent(aiRouter, json)
                                     val result = agent.run(
@@ -461,7 +461,7 @@ fun SmartApplySheet(
                                         job = job,
                                         profile = applicantProfile,
                                         resume = resumeProfileData,
-                                        maxSteps = 10,
+                                        maxSteps = 25,
                                         onStep = { event ->
                                             agentStep = event.step
                                             agentMaxSteps = event.maxSteps

@@ -2,6 +2,16 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.23.0] - 2026-12-25
+
+### Fixed
+- **Strict Non-Delhi In-Office Filtration:** Added `JobValidityChecker.detectConflictingOfficeCity(...)` and tightened `isStrictCityMatch(...)` to reject in-office / on-site / hybrid roles located in other Indian cities (Mumbai, Bengaluru, Pune, Hyderabad, Chennai, Kolkata, etc.) even when `location` is `"India"`, blank, or tagged remote. Upgraded `purgeInvalidSearchJobs()` to re-run `passesDeterministicGate(...)` against the user's current filters on startup and before scans.
+- **Autonomous Multi-Page Smart Apply Agent (Full HTML + Wait-For-Page-Change):**
+  - Removed the `portalPlatform != null` gate in `SmartApplySheet` so **all** job URLs (including Instahyre, Google Forms, Workday, and external company career pages) run the autonomous multi-page agent.
+  - Added compact stripped `formHtmlSummary`, `pageHash`, `hasVisibleNextOrApply`, `value`/`checked`/`required` attributes, and deeper parent question lookup in `CAPTURE_SNAPSHOT_JS` (90 controls, 14,000-char prompt budget).
+  - Added `waitForPageChange(prevHash, prevUrl, 7500L)` after every `click` so the agent actively waits until the next page/modal renders before analyzing and filling it.
+  - Raised default `maxSteps` to `25` and prevented premature `done` exits whenever a `Next`/`Continue`/`Apply` button is still visible without confirmation text.
+
 ## [0.22.0] - 2026-12-25
 
 ### Fixed

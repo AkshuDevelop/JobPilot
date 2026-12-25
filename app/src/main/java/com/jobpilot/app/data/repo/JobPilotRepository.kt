@@ -316,13 +316,27 @@ class JobPilotRepository(
     }
 
     suspend fun purgeInvalidSearchJobs(): Int = withContext(Dispatchers.IO) {
+        val settings = preferences.getSettingsSnapshot()
+        val preferredLocs = LocationClusterHelper.parseLocationList(settings.preferredLocations)
         val allJobs = jobDao.getAllJobs()
         var purged = 0
         for (job in allJobs) {
             val badUrl = !JobUrlFilter.isIndividualJobUrl(job.url, job.title)
             val badCompany = JdPageFetcher.isPlaceholderCompany(job.company)
             val closedMarker = JdPageFetcher.detectClosedReason(job.description)
-            if (badUrl || badCompany || closedMarker.isNotBlank()) {
+            val gateFailed = !JobValidityChecker.passesDeterministicGate(
+                title = job.title,
+                location = job.location,
+                description = job.description,
+                userCountry = settings.country,
+                preferredLocations = preferredLocs,
+                includeRemote = settings.includeRemote,
+                selectedSeniorities = settings.selectedSeniorities,
+                selectedJobTypes = settings.selectedJobTypes,
+                expandNearby = settings.expandNearbyCities,
+                isRemote = job.isRemote
+            ).passed
+            if (badUrl || badCompany || closedMarker.isNotBlank() || gateFailed) {
                 jobDao.deleteById(job.id)
                 purged++
             }
