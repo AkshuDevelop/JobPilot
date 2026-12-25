@@ -2,6 +2,16 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.21.0] - 2026-12-25
+
+### Fixed
+- **Smart Apply WebView Modal Visibility & Submit Scroll:** Added `SmartApplyModalHelper` injecting opaque background, `z-index: 9999`, scrollable modal bodies (`overflow-y: auto`), and automatic `scrollIntoView` + outline on visible `Submit` / `Submit application` / `Next` buttons.
+- **Compact & Expandable Smart Apply Chrome:** Collapsed stacked control rows into one compact header + one action bar with an **Expand Full-Screen WebView** toggle, auto-collapsing extra chrome when the agent completes so the form occupies ~80–85% of the screen.
+- **Conditional Submit Review Banner:** Only displays `"Review filled fields and tap Submit yourself."` when >= 1 real field was filled or a visible `Submit` button is confirmed via `getBoundingClientRect()`.
+- **Deduplicated Smart Apply Titles & Non-Truncated Referral Buttons:** Deduplicated repeated job titles and replaced the truncated 3-button row with full-width **`Find HR Email`** + 2-column **`LinkedIn HR`** and **`Copy DM`**.
+- **Crash-Safe `onShowFileChooser` & `onCreateWindow`:** Added `ActivityResultContracts.OpenDocument()` fallback with `FLAG_GRANT_READ_URI_PERMISSION`, guaranteed `onReceiveValue(null)` on cancel/error, hardware layer acceleration, `target="_blank"` handling inside the same WebView, and an **`Attach / Change PDF`** button on both Smart Apply tabs.
+- **Alphanumeric Company Initials:** Fixed `computeCompanyInitials` so hyphenated/punctuated names never yield `"C-"`/`"H-"`.
+
 ## [0.20.0] - 2026-12-24
 
 ### Added

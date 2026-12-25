@@ -1,8 +1,12 @@
 package com.jobpilot.app.automation
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Message
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -10,6 +14,9 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.FileProvider
 import java.io.File
 import androidx.compose.foundation.background
@@ -38,6 +45,112 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.resume
+
+/**
+ * Pure Kotlin helpers for Smart Apply modal visibility, Submit detection, and title cleanup.
+ */
+object SmartApplyModalHelper {
+
+    /**
+     * Deduplicates repeated job title phrases such as "AI Engineer Intern AI Engineer Intern".
+     */
+    fun dedupeJobTitle(title: String): String {
+        val collapsed = title.trim().replace(Regex("\\s+"), " ")
+        if (collapsed.isBlank()) return ""
+        val words = collapsed.split(" ")
+        val n = words.size
+        // Detect exact repeated half (e.g. "AI Engineer Intern AI Engineer Intern")
+        if (n >= 2 && n % 2 == 0) {
+            val half = n / 2
+            val firstHalf = words.subList(0, half).joinToString(" ")
+            val secondHalf = words.subList(half, n).joinToString(" ")
+            if (firstHalf.equals(secondHalf, ignoreCase = true)) {
+                return firstHalf
+            }
+        }
+        // Detect trailing repeated 2–4 word suffix
+        for (len in 4 downTo 2) {
+            if (n >= len * 2) {
+                val tail = words.subList(n - len, n).joinToString(" ")
+                val before = words.subList(0, n - len).joinToString(" ")
+                if (before.contains(tail, ignoreCase = true)) {
+                    return before.trim()
+                }
+            }
+        }
+        return collapsed
+    }
+
+    /**
+     * JS helper that makes transparent/clipped SPA modals (LinkedIn Easy Apply, Wellfound,
+     * Internshala, Greenhouse, etc.) opaque, scrollable, elevated in z-index, and scrolls
+     * any visible Submit / Next button cleanly into center view with a crisp outline.
+     */
+    fun buildModalVisibilityJs(): String = """
+        (function() {
+          const selectors = '[role="dialog"], .artdeco-modal, .jobs-easy-apply-modal, [aria-modal="true"]';
+          const modals = Array.from(document.querySelectorAll(selectors)).filter(m => {
+            const r = m.getBoundingClientRect();
+            return r.width > 80 && r.height > 80;
+          });
+          let scrolled = false;
+          modals.forEach(m => {
+            const cs = window.getComputedStyle(m);
+            const bg = cs.backgroundColor || '';
+            if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') {
+              m.style.setProperty('background-color', '#FFFFFF', 'important');
+            }
+            m.style.setProperty('opacity', '1', 'important');
+            m.style.setProperty('z-index', '9999', 'important');
+            m.style.setProperty('overflow-y', 'auto', 'important');
+            m.style.setProperty('max-height', '100dvh', 'important');
+            const bodies = m.querySelectorAll('.artdeco-modal__content, .jobs-easy-apply-modal__content, [data-test-modal-container]');
+            bodies.forEach(b => {
+              b.style.setProperty('overflow-y', 'auto', 'important');
+              b.style.setProperty('max-height', '78vh', 'important');
+            });
+          });
+          const root = modals.length ? modals[modals.length - 1] : document;
+          const btnPattern = /\b(submit application|submit|next|review|continue)\b/i;
+          const buttons = Array.from(root.querySelectorAll('button, input[type="submit"], [role="button"]'));
+          for (const b of buttons) {
+            const r = b.getBoundingClientRect();
+            const txt = (b.innerText || b.value || b.getAttribute('aria-label') || '').trim();
+            if (r.width > 20 && r.height > 20 && btnPattern.test(txt)) {
+              if (!scrolled) {
+                b.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                b.style.setProperty('outline', '2px solid #15803D', 'important');
+                b.style.setProperty('outline-offset', '2px', 'important');
+                scrolled = true;
+              }
+            }
+          }
+          return scrolled || modals.length > 0;
+        })();
+    """.trimIndent()
+
+    /**
+     * JS helper returning true ONLY when an actual Submit / Submit application button is
+     * rendered and visible (non-zero bounding rect), never relying on hidden DOM presence.
+     */
+    fun buildVisibleSubmitCheckJs(): String = """
+        (function() {
+          const pattern = /\b(submit application|submit|send application|apply now)\b/i;
+          const btns = document.querySelectorAll('button, input[type="submit"], [role="button"]');
+          for (const b of btns) {
+            if (b.disabled) continue;
+            const cs = window.getComputedStyle(b);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+            const r = b.getBoundingClientRect();
+            const txt = (b.innerText || b.value || b.getAttribute('aria-label') || '').trim();
+            if (r.width >= 24 && r.height >= 20 && pattern.test(txt)) {
+              return true;
+            }
+          }
+          return false;
+        })();
+    """.trimIndent()
+}
 
 /**
  * Pure Kotlin helper that builds a rich, synonym-dense field map from [ApplicantProfile]
@@ -164,6 +277,33 @@ class SmartApplyController {
             true
         } else {
             false
+        }
+    }
+
+    /**
+     * Fixes transparent/clipped SPA modals (LinkedIn Easy Apply, Wellfound, Internshala, etc.)
+     * and smoothly scrolls the visible Submit/Next button into center view.
+     */
+    fun ensureModalVisibleAndScrollSubmit(onDone: (Boolean) -> Unit = {}) {
+        val wv = webView ?: run {
+            onDone(false)
+            return
+        }
+        wv.evaluateJavascript(SmartApplyModalHelper.buildModalVisibilityJs()) { raw ->
+            onDone(raw?.trim()?.equals("true", ignoreCase = true) == true)
+        }
+    }
+
+    /**
+     * Checks via `getBoundingClientRect()` whether a real Submit button is currently visible.
+     */
+    fun hasVisibleSubmitButton(onResult: (Boolean) -> Unit) {
+        val wv = webView ?: run {
+            onResult(false)
+            return
+        }
+        wv.evaluateJavascript(SmartApplyModalHelper.buildVisibleSubmitCheckJs()) { raw ->
+            onResult(raw?.trim()?.equals("true", ignoreCase = true) == true)
         }
     }
 
@@ -719,6 +859,20 @@ fun SmartApplyWebView(
     tailoredPdfFile: File? = null,
     onPdfAttached: (String) -> Unit = {}
 ) {
+    val pendingCallback = remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val docPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val cb = pendingCallback.value
+        pendingCallback.value = null
+        if (uri != null) {
+            cb?.onReceiveValue(arrayOf(uri))
+            onPdfAttached(uri.lastPathSegment?.substringAfterLast('/') ?: "resume.pdf")
+        } else {
+            cb?.onReceiveValue(null)
+        }
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         if (showManualSubmitNotice) {
             Box(
@@ -751,6 +905,13 @@ fun SmartApplyWebView(
                 .weight(1f),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    setBackgroundColor(android.graphics.Color.WHITE)
+
                     // Prevent parent bottom sheets/dialogs from intercepting vertical WebView scrolls
                     setOnTouchListener { v, _ ->
                         v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -760,9 +921,11 @@ fun SmartApplyWebView(
                     settings.domStorageEnabled = true
                     settings.loadWithOverviewMode = true
                     settings.useWideViewPort = true
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.setSupportMultipleWindows(true)
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     settings.allowFileAccess = false
-                    settings.allowContentAccess = false
+                    settings.allowContentAccess = true
 
                     val cookieManager = CookieManager.getInstance()
                     cookieManager.setAcceptCookie(true)
@@ -772,6 +935,19 @@ fun SmartApplyWebView(
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             progressState.intValue = newProgress
                             onProgressChange(newProgress)
+                        }
+
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: Message?
+                        ): Boolean {
+                            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                            // Redirect target="_blank" / off-site apply popups into the same WebView
+                            transport.webView = view
+                            resultMsg.sendToTarget()
+                            return true
                         }
 
                         override fun onShowFileChooser(
@@ -789,13 +965,34 @@ fun SmartApplyWebView(
                                     )
                                 }.getOrNull()
                                 if (uri != null) {
+                                    runCatching {
+                                        ctx.grantUriPermission(
+                                            ctx.packageName,
+                                            uri,
+                                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                        )
+                                    }
                                     filePathCallback?.onReceiveValue(arrayOf(uri))
                                     onPdfAttached(pdf.name)
                                     return true
                                 }
                             }
-                            filePathCallback?.onReceiveValue(null)
-                            return false
+                            return try {
+                                pendingCallback.value?.onReceiveValue(null)
+                                pendingCallback.value = filePathCallback
+                                docPickerLauncher.launch(
+                                    arrayOf(
+                                        "application/pdf",
+                                        "application/msword",
+                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                    )
+                                )
+                                true
+                            } catch (_: Throwable) {
+                                pendingCallback.value = null
+                                filePathCallback?.onReceiveValue(null)
+                                false
+                            }
                         }
                     }
 
@@ -805,8 +1002,9 @@ fun SmartApplyWebView(
                             request: WebResourceRequest?
                         ): Boolean {
                             val reqUrl = request?.url ?: return false
-                            // Enforce HTTPS-only navigation inside Smart Apply WebView
-                            return reqUrl.scheme?.equals("https", ignoreCase = true) != true
+                            val scheme = reqUrl.scheme?.lowercase().orEmpty()
+                            // Allow https/http inside same WebView; block custom schemes that blank out the screen
+                            return scheme != "https" && scheme != "http"
                         }
 
                         override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
@@ -816,6 +1014,8 @@ fun SmartApplyWebView(
                         override fun onPageFinished(view: WebView?, pageUrl: String?) {
                             CookieManager.getInstance().flush()
                             if (!pageUrl.isNullOrBlank()) onUrlChange(pageUrl)
+                            // Fix transparent/clipped SPA modals and scroll Submit/Next into view
+                            view?.evaluateJavascript(SmartApplyModalHelper.buildModalVisibilityJs(), null)
                         }
                     }
 

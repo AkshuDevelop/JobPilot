@@ -236,6 +236,18 @@ fun ValidityPill(
     }
 }
 
+fun computeCompanyInitials(company: String): String {
+    val cleaned = company.trim()
+        .replace(Regex("[^A-Za-z0-9\\s]+"), " ")
+        .trim()
+    val parts = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+    return when {
+        parts.isEmpty() -> "JP"
+        parts.size == 1 -> parts[0].take(2).uppercase()
+        else -> (parts[0].take(1) + parts[1].take(1)).uppercase()
+    }
+}
+
 @Composable
 fun CompanyMonogram(
     company: String,
@@ -243,14 +255,7 @@ fun CompanyMonogram(
     size: Dp = 44.dp
 ) {
     val colors = JobPilotTheme.colors
-    val initials = remember(company) {
-        val parts = company.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        when {
-            parts.isEmpty() -> "JP"
-            parts.size == 1 -> parts[0].take(2).uppercase()
-            else -> (parts[0].take(1) + parts[1].take(1)).uppercase()
-        }
-    }
+    val initials = remember(company) { computeCompanyInitials(company) }
     Box(
         modifier = modifier
             .size(size)

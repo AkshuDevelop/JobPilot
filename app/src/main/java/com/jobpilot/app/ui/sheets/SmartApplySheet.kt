@@ -2,6 +2,8 @@ package com.jobpilot.app.ui.sheets
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Pause
@@ -62,6 +66,7 @@ import com.jobpilot.app.automation.SmartApplyAutofillHelper
 import com.jobpilot.app.automation.AiRouter
 import com.jobpilot.app.automation.SmartApplyAgent
 import com.jobpilot.app.automation.SmartApplyController
+import com.jobpilot.app.automation.SmartApplyModalHelper
 import com.jobpilot.app.automation.SmartApplyPlaybook
 import com.jobpilot.app.automation.SmartApplyWebView
 import com.jobpilot.app.data.db.ApplicationEntity
@@ -160,8 +165,39 @@ fun SmartApplySheet(
     var agentMaxSteps by remember { mutableIntStateOf(10) }
     var agentStatus by remember { mutableStateOf<String?>(null) } // "running" | "paused" | "done" | "error" | null
     var isAgentRunning by remember { mutableStateOf(false) }
+    var isWebViewExpanded by remember { mutableStateOf(false) }
+    var filledFieldCount by remember { mutableIntStateOf(0) }
+    var hasVisibleSubmit by remember { mutableStateOf(false) }
+    var customPdfFile by remember(job.id) { mutableStateOf<File?>(null) }
     val portalPlatform = remember(job.url) {
         SmartApplyPlaybook.detect(job.url)
+    }
+    val displayTitle = remember(job.title) {
+        SmartApplyModalHelper.dedupeJobTitle(job.title)
+    }
+    val customPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val dest = File(context.cacheDir, "attached_${System.currentTimeMillis()}.pdf")
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
+                }
+                if (dest.exists() && dest.length() > 0L) {
+                    customPdfFile = dest
+                    onStatusMessage("Attached custom PDF")
+                }
+            }.onFailure {
+                onStatusMessage("Could not attach selected PDF")
+            }
+        }
     }
 
     var emailTo by remember(job.id) {
@@ -267,23 +303,46 @@ fun SmartApplySheet(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Smart Apply",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.textPrimary
+                        text = displayTitle.ifBlank { "Smart Apply" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${job.title} · ${job.company.ifBlank { "Company" }}",
+                        text = job.company.ifBlank { "Company" },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                val pdfPath = application?.tailoredPdfPath.orEmpty()
-                val pdfName = application?.tailoredPdfFilename.orEmpty()
+                if (selectedMode == 0 && job.url.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.tile)
+                            .border(0.75.dp, colors.borderHairline, CircleShape)
+                            .clickable {
+                                isWebViewExpanded = !isWebViewExpanded
+                                controller.ensureModalVisibleAndScrollSubmit()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isWebViewExpanded) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                            contentDescription = if (isWebViewExpanded) "Collapse view" else "Expand WebView",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                val pdfPath = customPdfFile?.absolutePath ?: application?.tailoredPdfPath.orEmpty()
+                val pdfName = customPdfFile?.name ?: application?.tailoredPdfFilename.orEmpty()
                 if (pdfName.isNotBlank() && pdfPath.isNotBlank()) {
                     StatusPill(
-                        text = "Open PDF",
+                        text = "PDF",
                         leadingIcon = Icons.Outlined.Description,
                         containerColor = colors.emeraldTint,
                         contentColor = colors.emerald,
@@ -295,185 +354,206 @@ fun SmartApplySheet(
                 }
             }
 
-            if (isAutoTailoring) {
-                ArchitecturalCard(contentPadding = 12.dp, modifier = Modifier.fillMaxWidth()) {
+            if (!isWebViewExpanded && isAutoTailoring) {
+                ArchitecturalCard(contentPadding = 10.dp, modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
                             color = colors.cta
                         )
                         Text(
-                            text = "Auto-tailoring your 1-page ATS PDF & email draft...",
+                            text = "Tailoring 1-page ATS PDF & draft...",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textPrimary
                         )
                     }
                 }
-            } else if (!tailorError.isNullOrBlank()) {
+            } else if (!isWebViewExpanded && !tailorError.isNullOrBlank()) {
                 ArchitecturalCard(
                     containerColor = colors.amberTint,
                     borderColor = colors.amber.copy(alpha = 0.25f),
-                    contentPadding = 10.dp,
+                    contentPadding = 8.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = "Using pre-filled draft ($tailorError)",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.amber,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            SegmentedPillControl(
-                options = listOf("Fill Form", "Send Email"),
-                selectedIndex = selectedMode,
-                onSelect = { selectedMode = it }
-            )
+            if (!isWebViewExpanded) {
+                SegmentedPillControl(
+                    options = listOf("Fill Form", "Send Email"),
+                    selectedIndex = selectedMode,
+                    onSelect = { selectedMode = it }
+                )
+            }
 
             if (selectedMode == 0) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.amberTint)
-                        .border(0.75.dp, colors.amber.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = null,
-                        tint = colors.amber,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "Review filled fields and tap Submit yourself.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.amber
-                    )
+                if (!isWebViewExpanded && (filledFieldCount > 0 || hasVisibleSubmit)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.amberTint)
+                            .border(0.75.dp, colors.amber.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = colors.amber,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Review filled fields and tap Submit yourself.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.amber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
+                // Single compact action bar (reclaims ~80-85% viewport height for WebView)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SecondaryPillButton(
-                        text = "Next Step",
-                        onClick = {
-                            controller.clickNextStep { clicked ->
-                                onStatusMessage(
-                                    if (clicked) "Moved to next form step" else "No Next / Continue button found"
-                                )
-                            }
-                        }
-                    )
                     PrimaryPillButton(
-                        text = "Auto-Fill with AI",
-                        leadingIcon = Icons.Outlined.AutoFixHigh,
+                        text = when {
+                            isAgentRunning -> "Pause ($agentStep/$agentMaxSteps)"
+                            isFilling -> "Filling..."
+                            else -> "Auto-Fill / Agent"
+                        },
+                        leadingIcon = if (isAgentRunning) Icons.Outlined.Pause else Icons.Outlined.AutoFixHigh,
                         isLoading = isFilling,
                         onClick = {
-                            isFilling = true
-                            val baseMap = SmartApplyAutofillHelper.buildRichFieldMap(
-                                profile = applicantProfile,
-                                resume = resumeProfileData,
-                                job = job
-                            )
-                            controller.autofill(baseMap) { baseCount ->
-                                controller.scanStructuredFields { structuredJson ->
-                                    scope.launch {
-                                        if (structuredJson.isBlank() || structuredJson == "[]") {
-                                            isFilling = false
-                                            if (baseCount > 0) {
-                                                onStatusMessage("Filled $baseCount form field(s). Review before submitting.")
-                                            } else {
-                                                onStatusMessage("No editable fields found — try scrolling to the form first.")
+                            if (isAgentRunning) {
+                                isAgentRunning = false
+                                return@PrimaryPillButton
+                            }
+                            if (portalPlatform != null && job.url.isNotBlank()) {
+                                scope.launch {
+                                    isAgentRunning = true
+                                    agentStatus = "running"
+                                    agentStep = 0
+                                    val agent = SmartApplyAgent(aiRouter, json)
+                                    val result = agent.run(
+                                        controller = controller,
+                                        job = job,
+                                        profile = applicantProfile,
+                                        resume = resumeProfileData,
+                                        maxSteps = 10,
+                                        onStep = { event ->
+                                            agentStep = event.step
+                                            agentMaxSteps = event.maxSteps
+                                            agentStatus = when {
+                                                event.finished -> "done"
+                                                event.error -> "error"
+                                                else -> "running"
                                             }
-                                            return@launch
-                                        }
-                                        val aiResult = onBuildAutofill(listOf(structuredJson))
-                                        aiResult.onSuccess { aiMap ->
-                                            controller.autofill(aiMap) { aiCount ->
+                                            if (event.actionType == "fill" || event.actionType == "select_option") {
+                                                filledFieldCount++
+                                            }
+                                            controller.ensureModalVisibleAndScrollSubmit()
+                                            onStatusMessage(event.detail)
+                                        },
+                                        shouldStop = { !isAgentRunning },
+                                        platform = portalPlatform
+                                    )
+                                    isAgentRunning = false
+                                    controller.ensureModalVisibleAndScrollSubmit()
+                                    controller.hasVisibleSubmitButton { visible ->
+                                        hasVisibleSubmit = visible
+                                    }
+                                    if (result.completed) {
+                                        agentStatus = "done"
+                                        isWebViewExpanded = true
+                                    }
+                                    onStatusMessage(result.summary)
+                                }
+                            } else {
+                                isFilling = true
+                                val baseMap = SmartApplyAutofillHelper.buildRichFieldMap(
+                                    profile = applicantProfile,
+                                    resume = resumeProfileData,
+                                    job = job
+                                )
+                                controller.autofill(baseMap) { baseCount ->
+                                    controller.scanStructuredFields { structuredJson ->
+                                        scope.launch {
+                                            if (structuredJson.isBlank() || structuredJson == "[]") {
                                                 isFilling = false
-                                                val total = (baseCount + aiCount).coerceAtLeast(baseCount)
-                                                if (total > 0) {
-                                                    onStatusMessage("Filled $total form field(s). Review before submitting.")
-                                                } else {
-                                                    onStatusMessage("No matching fields found — try scrolling to the form first.")
-                                                }
+                                                filledFieldCount = baseCount
+                                                controller.ensureModalVisibleAndScrollSubmit()
+                                                controller.hasVisibleSubmitButton { hasVisibleSubmit = it }
+                                                onStatusMessage(
+                                                    if (baseCount > 0) "Filled $baseCount field(s)."
+                                                    else "No editable fields found — scroll to the form first."
+                                                )
+                                                return@launch
                                             }
-                                        }.onFailure {
-                                            isFilling = false
-                                            if (baseCount > 0) {
-                                                onStatusMessage("Filled $baseCount form field(s) from your profile.")
-                                            } else {
-                                                onStatusMessage("No editable fields found — try scrolling to the form first.")
+                                            onBuildAutofill(listOf(structuredJson)).onSuccess { aiMap ->
+                                                controller.autofill(aiMap) { aiCount ->
+                                                    isFilling = false
+                                                    val total = (baseCount + aiCount).coerceAtLeast(baseCount)
+                                                    filledFieldCount = total
+                                                    controller.ensureModalVisibleAndScrollSubmit()
+                                                    controller.hasVisibleSubmitButton { hasVisibleSubmit = it }
+                                                    if (total > 0) isWebViewExpanded = true
+                                                    onStatusMessage(
+                                                        if (total > 0) "Filled $total field(s)."
+                                                        else "No matching fields found."
+                                                    )
+                                                }
+                                            }.onFailure {
+                                                isFilling = false
+                                                filledFieldCount = baseCount
+                                                controller.ensureModalVisibleAndScrollSubmit()
+                                                controller.hasVisibleSubmitButton { hasVisibleSubmit = it }
+                                                onStatusMessage(
+                                                    if (baseCount > 0) "Filled $baseCount field(s) from profile."
+                                                    else "No editable fields found."
+                                                )
                                             }
                                         }
                                     }
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.4f)
                     )
-                }
-
-                // Agentic Smart Apply: autonomous multi-step DOM→AI loop with platform hints.
-                if (portalPlatform != null && job.url.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SecondaryPillButton(
-                            text = if (isAgentRunning) "Pause Agent" else "Run Agent",
-                            leadingIcon = if (isAgentRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                            onClick = {
-                                if (isAgentRunning) {
-                                    isAgentRunning = false
-                                } else {
-                                    scope.launch {
-                                        isAgentRunning = true
-                                        agentStatus = "running"
-                                        agentStep = 0
-                                        val agent = SmartApplyAgent(aiRouter, json)
-                                        val result = agent.run(
-                                            controller = controller,
-                                            job = job,
-                                            profile = applicantProfile,
-                                            resume = resumeProfileData,
-                                            maxSteps = 10,
-                                            onStep = { event ->
-                                                agentStep = event.step
-                                                agentMaxSteps = event.maxSteps
-                                                agentStatus = if (event.finished) "done"
-                                                    else if (event.error) "error"
-                                                    else "running"
-                                                onStatusMessage(event.detail)
-                                            },
-                                            shouldStop = { !isAgentRunning },
-                                            platform = portalPlatform
-                                        )
-                                        isAgentRunning = false
-                                        agentStatus = if (result.completed) "done" else agentStatus
-                                        onStatusMessage(result.summary)
-                                    }
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    SmartApplyStepPill(
-                        step = agentStep,
-                        maxSteps = agentMaxSteps,
-                        status = agentStatus,
-                        isRunning = isAgentRunning,
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    SecondaryPillButton(
+                        text = "Next",
+                        onClick = {
+                            controller.clickNextStep { clicked ->
+                                controller.ensureModalVisibleAndScrollSubmit()
+                                onStatusMessage(
+                                    if (clicked) "Moved to next step" else "No Next button found"
+                                )
+                            }
+                        },
+                        modifier = Modifier.weight(0.7f)
+                    )
+                    SecondaryPillButton(
+                        text = "PDF",
+                        leadingIcon = Icons.Outlined.Description,
+                        onClick = {
+                            customPdfLauncher.launch(arrayOf("application/pdf"))
+                        },
+                        modifier = Modifier.weight(0.7f)
                     )
                 }
 
@@ -486,12 +566,12 @@ fun SmartApplySheet(
                     )
                 }
 
+                // Unclipped container prevents ColorOS/Chromium transparent modal compositor blanking
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .border(0.75.dp, colors.borderStrong, RoundedCornerShape(18.dp))
+                        .border(0.75.dp, colors.borderStrong)
                 ) {
                     if (job.url.isBlank()) {
                         Box(
@@ -507,14 +587,14 @@ fun SmartApplySheet(
                             )
                         }
                     } else {
-                        val tailoredPdfFile = application?.tailoredPdfPath
+                        val activePdfFile = customPdfFile ?: application?.tailoredPdfPath
                             ?.takeIf { it.isNotBlank() }
                             ?.let { File(it) }
                             ?.takeIf { it.exists() }
                         SmartApplyWebView(
                             url = currentUrl.ifBlank { job.url },
                             controller = controller,
-                            tailoredPdfFile = tailoredPdfFile,
+                            tailoredPdfFile = activePdfFile,
                             onProgressChange = { progress = it },
                             onUrlChange = { currentUrl = it },
                             onPdfAttached = { filename ->
@@ -685,7 +765,7 @@ fun SmartApplySheet(
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SecondaryPillButton(
                                     text = "Find HR Email",
                                     onClick = {
@@ -703,43 +783,48 @@ fun SmartApplySheet(
                                             isFindingContact = false
                                         }
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                SecondaryPillButton(
-                                    text = "Search HR on LinkedIn",
-                                    leadingIcon = Icons.Outlined.OpenInNew,
-                                    onClick = {
-                                        val query = URLEncoder.encode(
-                                            "${job.company.ifBlank { "" }} HR recruiter \"talent acquisition\"",
-                                            java.nio.charset.StandardCharsets.UTF_8.name()
-                                        )
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(
-                                                    Intent.ACTION_VIEW,
-                                                    Uri.parse("https://www.linkedin.com/search/results/people/?keywords=$query")
-                                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SecondaryPillButton(
+                                        text = "LinkedIn HR",
+                                        leadingIcon = Icons.Outlined.OpenInNew,
+                                        onClick = {
+                                            val query = URLEncoder.encode(
+                                                "${job.company.ifBlank { "" }} HR recruiter \"talent acquisition\"",
+                                                java.nio.charset.StandardCharsets.UTF_8.name()
                                             )
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                SecondaryPillButton(
-                                    text = "Copy DM",
-                                    leadingIcon = Icons.Outlined.Description,
-                                    onClick = {
-                                        val dmBody = EmailDraftBuilder.buildReferralEmail(
-                                            company = job.company,
-                                            role = job.title,
-                                            personName = "",
-                                            resume = resumeProfileData,
-                                            fallbackName = titleCasedName
-                                        ).second
-                                        emailBody = dmBody
-                                        selectedMode = 1
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Intent.ACTION_VIEW,
+                                                        Uri.parse("https://www.linkedin.com/search/results/people/?keywords=$query")
+                                                    )
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    SecondaryPillButton(
+                                        text = "Copy DM",
+                                        leadingIcon = Icons.Outlined.Description,
+                                        onClick = {
+                                            val dmBody = EmailDraftBuilder.buildReferralEmail(
+                                                company = job.company,
+                                                role = job.title,
+                                                personName = "",
+                                                resume = resumeProfileData,
+                                                fallbackName = titleCasedName
+                                            ).second
+                                            emailBody = dmBody
+                                            selectedMode = 1
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -766,20 +851,33 @@ fun SmartApplySheet(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    val pdfFile = application?.tailoredPdfPath
+                    val pdfFile = customPdfFile ?: application?.tailoredPdfPath
                         ?.takeIf { it.isNotBlank() }
                         ?.let { File(it) }
                         ?.takeIf { it.exists() }
-                    if (pdfFile != null) {
-                        StatusPill(
-                            text = "Tap to open ${application?.tailoredPdfFilename?.ifBlank { pdfFile.name } ?: pdfFile.name}",
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (pdfFile != null) {
+                            StatusPill(
+                                text = "Open ${application?.tailoredPdfFilename?.ifBlank { pdfFile.name } ?: pdfFile.name}",
+                                leadingIcon = Icons.Outlined.Description,
+                                containerColor = colors.emeraldTint,
+                                contentColor = colors.emerald,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        PdfViewerHelper.openPdfInViewer(context, pdfFile)
+                                            .onFailure { err -> onStatusMessage(err.message ?: "No PDF viewer found") }
+                                    }
+                            )
+                        }
+                        SecondaryPillButton(
+                            text = if (pdfFile != null) "Change PDF" else "Attach PDF",
                             leadingIcon = Icons.Outlined.Description,
-                            containerColor = colors.emeraldTint,
-                            contentColor = colors.emerald,
-                            modifier = Modifier.clickable {
-                                PdfViewerHelper.openPdfInViewer(context, pdfFile)
-                                    .onFailure { err -> onStatusMessage(err.message ?: "No PDF viewer found") }
-                            }
+                            onClick = { customPdfLauncher.launch(arrayOf("application/pdf")) }
                         )
                     }
 
