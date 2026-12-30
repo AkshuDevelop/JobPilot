@@ -96,11 +96,11 @@ class StipendPaidGateTest {
 
     @Test
     fun flagAssignmentTrapAndCourseFee_detectsTrapsAndScams() {
-        // Assignment traps
-        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Complete a sample work assignment")?.contains("assignment") == true)
-        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Home assignment required")?.contains("assignment") == true)
-        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Coding test before interview")?.contains("assignment") == true)
+        // Assignment traps (real scams only; normal interview coding tests allowed)
+        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Unpaid assignment required")?.contains("assignment") == true)
+        assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Free work before hiring")?.contains("assignment") == true)
         assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Unpaid trial work")?.contains("assignment") == true)
+        assertNull("normal coding test is NOT a scam", JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Coding test before interview"))
 
         // Course fee scams
         assertTrue(JobValidityChecker.flagAssignmentTrapAndCourseFee("Dev Intern", "Course fee of ₹5000 required")?.contains("fee") == true)

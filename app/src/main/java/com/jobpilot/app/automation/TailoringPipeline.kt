@@ -46,11 +46,19 @@ class TailoringPipeline(
     ): Result<ApplicationEntity> =
         withContext(Dispatchers.IO) {
             val existing = repository.getApplicationByJobId(job.id)
-            val existingLooksComplete = existing != null &&
-                existing.tailoredPdfPath.isNotBlank() &&
-                File(existing.tailoredPdfPath).exists() &&
-                (existing.tailoredJson.contains("\"projects\":[{") ||
-                    existing.tailoredJson.contains("\"skillLines\":[{"))
+            val existingLooksComplete = if (existing != null && existing.tailoredPdfPath.isNotBlank()) {
+                val file = File(existing.tailoredPdfPath)
+                if (file.exists() && file.length() > 1024L) {
+                    val parsed = runCatching {
+                        json.decodeFromString<com.jobpilot.app.data.model.TailoredResumeOutput>(existing.tailoredJson)
+                    }.getOrNull()
+                    parsed != null && (
+                        parsed.projects.isNotEmpty() ||
+                            parsed.experiences.isNotEmpty() ||
+                            parsed.skillLines.isNotEmpty()
+                        )
+                } else false
+            } else false
             if (existingLooksComplete && existing != null) {
                 return@withContext Result.success(existing)
             }
@@ -130,18 +138,20 @@ class TailoringPipeline(
             )
         } ?: Result.failure(
             java.util.concurrent.TimeoutException(
-                "AI tailoring timed out after 30s. Tap Retry or generate a clean deterministic ATS PDF from your locked Master Resume."
+                "AI tailoring timed out after ${TAILOR_TIMEOUT_MS / 1000}s. Tap Retry or generate a clean deterministic ATS PDF from your locked Master Resume."
             )
         )
         val eval = evalResult.getOrElse {
             // Deterministic fallback: generate clean ATS PDF from locked Master Resume (keyword-reordered projects)
             val fallbackBundle = ApplicationBundleGenerator.buildDeterministicFallbackBundle(
                 job = job,
-                masterResume = masterResume,
+                masterResume = masterResume.copy(
+                    education = sanitizeEducation(masterResume.education, applicantProfile, cleanRawText)
+                ),
                 applicantProfile = applicantProfile
             )
             val fallbackPdf = runCatching {
-                atsPdfBuilder.buildResumePdf(fallbackBundle.tailoredResume, job.title)
+                atsPdfBuilder.buildResumePdf(fallbackBundle.tailoredResume, job.title, job.id)
             }.getOrElse { return@withContext Result.failure(it) }
             val fallbackSafeEmail = if (EmailRecipientValidator.isBlocked(job.contactEmail.trim())) "" else job.contactEmail.trim()
             val fallbackApp = ApplicationEntity(
@@ -168,14 +178,14 @@ class TailoringPipeline(
         val safeEducation = sanitizeEducation(
             entries = eval.tailoredResume.education,
             profile = applicantProfile,
-            rawText = profileEntity.rawText
+            rawText = cleanRawText
         )
 
         // 2b. Zero-hallucination Entity Lock & proper-noun typo autocorrect + skill evidence check
         val entityLock = ResumeEntityLock.buildLock(
             resume = masterResume.copy(education = safeEducation),
             profile = applicantProfile,
-            rawText = profileEntity.rawText
+            rawText = cleanRawText
         )
         val (lockedResumeRaw, lockAuditLog) = ResumeEntityLock.verifyAndLockTailoredResume(
             tailored = eval.tailoredResume.copy(
@@ -228,9 +238,9 @@ class TailoringPipeline(
             )
         }
 
-        // 3. Build 1-page ATS-proof PDF on device
+        // 3. Build 1-page ATS-proof PDF on device (per-job directory avoids overwriting same-role PDFs)
         val pdfResult = runCatching {
-            atsPdfBuilder.buildResumePdf(safeTailoredResume, job.title)
+            atsPdfBuilder.buildResumePdf(safeTailoredResume, job.title, job.id)
         }.getOrElse { return@withContext Result.failure(it) }
 
         val (fallbackEmailSubj, fallbackEmailBody) = EmailDraftBuilder.buildColdApplicationEmail(
@@ -304,11 +314,7 @@ class TailoringPipeline(
         // 6. Save pending Referral draft ONLY when a REAL verified email exists (never invented!)
         val targetReferralEmail = verifiedEmailTo
         if (targetReferralEmail.isNotBlank() && eval.referralDraftBody.isNotBlank()) {
-            val sanitizedRefBody = if (realName != "Candidate") {
-                eval.referralDraftBody.replace(Regex("\\bAnkush\\b", RegexOption.IGNORE_CASE), realName)
-            } else {
-                eval.referralDraftBody
-            }
+            val sanitizedRefBody = eval.referralDraftBody
             runCatching {
                 repository.upsertReferral(
                     ReferralEntity(

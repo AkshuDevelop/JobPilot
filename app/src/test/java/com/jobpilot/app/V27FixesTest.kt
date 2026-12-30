@@ -56,6 +56,8 @@ class V27FixesTest {
               "data": [
                 {"id":"nvidia/nemotron-3-ultra-550b-a55b","owned_by":"nvidia"},
                 {"id":"moonshotai/kimi-k3.1-pro","owned_by":"moonshot"},
+                {"id":"nvidia/nemotron-3.5-super-vl-120b-a12b","owned_by":"nvidia"},
+                {"id":"nvidia/nemotron-3-nano-omni-30b-a3b-reasoning","owned_by":"nvidia"},
                 {"id":"nvidia/nemotron-3.5-lightning-30b-a3b","owned_by":"nvidia"}
               ]
             }

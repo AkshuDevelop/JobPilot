@@ -28,7 +28,7 @@ object SmartApplyPlaybook {
         Platform(
             name = "Internshala",
             urlContains = listOf("internshala.com"),
-            systemHint = "INTERNSHALA: Look for an 'Apply now' / 'Apply' button. After clicking, a cover-letter or assessment modal may open — fill truthfully from the candidate profile. PAUSE before clicking 'Submit' and return 'blocked' so the user can review and submit manually.",
+            systemHint = "INTERNSHALA: Look for an 'Apply now' / 'Apply' button. After clicking, a cover-letter or assessment modal may open — fill truthfully from the candidate profile. PAUSE before clicking 'Submit' and return 'done' so the user can review and submit manually.",
             notes = listOf("Apply now button", "Cover-letter / assessment modal", "Pause before Submit")
         ),
         Platform(

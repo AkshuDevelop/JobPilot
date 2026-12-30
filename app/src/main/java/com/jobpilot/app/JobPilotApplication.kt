@@ -5,6 +5,7 @@ import android.util.Log
 import com.jobpilot.app.core.AppContainer
 import com.jobpilot.app.data.work.GmailReplyTracker
 import com.jobpilot.app.data.work.JobScanWorker
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +20,10 @@ class JobPilotApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashHandler()
+        runCatching { PDFBoxResourceLoader.init(applicationContext) }
+            .onFailure { err ->
+                Log.w("JobPilotStartup", "PDFBox init failed: ${err.message}")
+            }
         container = AppContainer(this)
         JobScanWorker.ensurePeriodicScan(this, container.preferences)
         appScope.launch {

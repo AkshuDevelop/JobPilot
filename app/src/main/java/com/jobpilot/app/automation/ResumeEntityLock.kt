@@ -185,20 +185,26 @@ object ResumeEntityLock {
                 return@replace token
             }
 
-            // Look for unique closest locked proper noun within edit distance 1..2
-            val maxDist = if (token.length >= 6) 2 else 1
+            // Tighter thresholds: maxDist = 1 for len 5..8, maxDist = 2 only for len >= 9 with unique best match.
+            val maxDist = if (token.length >= 9) 2 else 1
             var bestCandidate: String? = null
             var bestDist = maxDist + 1
+            var tied = false
             for (canonical in whitelist) {
                 if (kotlin.math.abs(canonical.length - token.length) > maxDist) continue
                 val d = levenshteinDistance(token, canonical)
-                if (d in 1..maxDist && d < bestDist) {
-                    bestDist = d
-                    bestCandidate = canonical
+                if (d in 1..maxDist) {
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestCandidate = canonical
+                        tied = false
+                    } else if (d == bestDist) {
+                        tied = true
+                    }
                 }
             }
 
-            if (bestCandidate != null && token.first().isUpperCase() == bestCandidate.first().isUpperCase()) {
+            if (!tied && bestCandidate != null && token.first().isUpperCase() == bestCandidate.first().isUpperCase()) {
                 audit += "Corrected typo '$token' → '$bestCandidate'"
                 bestCandidate
             } else {
@@ -302,10 +308,11 @@ object ResumeEntityLock {
                 val kept = mutableListOf<String>()
                 rawSkills.forEach { skill ->
                     val lower = skill.lowercase(Locale.US)
-                    val isEvidenced = evidenceCorpus.contains(lower) ||
-                        lower.split(Regex("[\\s/]+")).any { part ->
-                            part.length >= 3 && evidenceCorpus.contains(part)
-                        }
+                    val boundaryPattern = Regex(
+                        "(?<![a-z0-9+#])${Regex.escape(lower)}(?![a-z0-9+#])",
+                        RegexOption.IGNORE_CASE
+                    )
+                    val isEvidenced = boundaryPattern.containsMatchIn(evidenceCorpus)
                     if (isEvidenced) {
                         kept += skill
                     } else {
@@ -342,12 +349,22 @@ object ResumeEntityLock {
     private fun findBestLockedProject(title: String, locked: List<LockedProject>): LockedProject? {
         val clean = title.trim()
         if (clean.isBlank()) return null
-        locked.firstOrNull { it.exactTitle.equals(clean, ignoreCase = true) }?.let { return it }
-        return locked.firstOrNull { p ->
-            levenshteinDistance(clean, p.exactTitle) <= 2 ||
-                clean.contains(p.exactTitle, ignoreCase = true) ||
-                p.exactTitle.contains(clean, ignoreCase = true)
-        }
+        locked.firstOrNull { it.exactTitle.length >= 4 && it.exactTitle.equals(clean, ignoreCase = true) }
+            ?.let { return it }
+        return locked
+            .filter { it.exactTitle.length >= 4 }
+            .mapNotNull { p ->
+                val dist = levenshteinDistance(clean, p.exactTitle)
+                val maxAllowed = if (p.exactTitle.length >= 9) 2 else 1
+                when {
+                    dist in 1..maxAllowed -> p to (100 - dist * 10)
+                    clean.contains(p.exactTitle, ignoreCase = true) -> p to (50 + p.exactTitle.length)
+                    p.exactTitle.contains(clean, ignoreCase = true) && clean.length >= 4 -> p to (40 + clean.length)
+                    else -> null
+                }
+            }
+            .maxByOrNull { it.second }
+            ?.first
     }
 
     private fun findBestLockedExperience(

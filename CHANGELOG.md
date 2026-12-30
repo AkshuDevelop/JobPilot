@@ -2,6 +2,26 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.31.0] - 2026-12-30
+
+### Fixed
+- **Milestone 1 — PDFBox, Tailoring & Token Efficiency:**
+  - Added `pdfbox-android:2.0.27.0` (`PDFBoxResourceLoader.init` in `JobPilotApplication`), replacing raw CMap/stream parsing as primary extractor with `PDDocument` + `PDFTextStripper(sortByPosition = true)` + per-page `PDAnnotationLink`/`PDActionURI` extraction. Fixed wrapped bullet continuations in `parseStructuredSectionsLocally` and removed hardcoded `"AKSHAT"` trigger from legacy CID repair helper.
+  - Hardened `TailoringPipeline` (`ensureTailoredApplication` deserializes `TailoredResumeOutput` + checks `length() > 1024L`; passes `cleanRawText` to `sanitizeEducation`/`ResumeEntityLock`; removes hardcoded `"Ankush"` replace; aligns timeout message).
+  - Hardened `AtsPdfBuilder` (per-job `resumes/job_${jobId}/` dirs, `paint.breakText` URL wrapping, non-overlapping `drawLeftRightLine`, Page 2 overflow handling instead of clipping, `40pt` default / `36pt` min margin).
+  - Hardened `ResumeEntityLock` (word-boundary regex so `Git`≠`digital` and `Java`≠`JavaScript`, stricter Levenshtein thresholds with tie rejection, similarity-ranked `findBestLockedProject`).
+  - Wired `AiRateLimiter` into `GeminiClient`, skipped redundant `masterResumeRawText` when projects/skills already exist, added `finish_reason == "length"` truncation retry in `NvidiaNimClient`, and pinned `PINNED_MODELS` only when present in `/v1/models`.
+- **Milestone 2 — Referral Policy & Human-Only Outreach:**
+  - Split `EmailRecipientValidator` with subdomain matching (`mail.linkedin.com` blocked), `isRoleOrCareersMailbox`, `isBlockedForReferral`, and `isBlockedForDirectApplication`.
+  - Stopped `ReferralFinder` from fabricating `careers@`/`hr@` inside human `candidates` (returned separately as `companyCareersFallbackEmail`), added real Google DoH DNS MX check (`hasMxRecordViaDoH`), fixed `.co.in`/multi-part suffix domain extraction, and ranked verified named humans above pattern guesses.
+  - Passed `candidateName` from `JobPilotApp` into `findContacts(...)`, prevented `SmartApplySheet` from silently auto-filling role/careers/MX-suggested emails, split multi-recipient checks & added `ClipData` in `EmailIntentHelper`, and cleaned empty bullet em-dash in `EmailDraftBuilder`.
+- **Milestone 3 — Code-Mode Smart Apply & DataTransfer Auto-Upload:**
+  - Wired `controller.activePdfFile` into `executeAgentAction("attach_pdf")` calling `uploadResumeViaDataTransfer` before falling back to native picker.
+  - Ignored passive reCAPTCHA v3 badges in `hasLoginOrCaptcha`, added 6s timeout disposal on `onCreateWindow` throwaway popup WebViews, and aligned Internshala playbook to return `done` before final Submit.
+- **Milestone 4 — Data Loss Prevention, Filtering & State Sync:**
+  - Protected user-saved jobs and jobs with `ApplicationEntity` rows from `purgeInvalidSearchJobs()`.
+  - Fixed `ASSIGNMENT_TRAP_KEYWORDS` (no longer flags `"coding test"`/`"assignment"` as scams), anchored `US_STATE_LOC_REGEX`, fixed `JobNotificationHelper` count (`highScoreJobs.size`), split `Pune`/`Mysore`/`Coimbatore` clusters, routed `sendAssistantMessage` through `aiRouter`, and cleared `hunterApiKey` in `onClearKeys`.
+
 ## [0.30.0] - 2026-12-30
 
 ### Fixed

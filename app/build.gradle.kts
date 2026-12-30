@@ -13,8 +13,8 @@ android {
         applicationId = "com.jobpilot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 37
-        versionName = "0.30.0"
+        versionCode = 38
+        versionName = "0.31.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -76,6 +76,7 @@ dependencies {
 
     implementation(libs.okhttp)
     implementation(libs.jsoup)
+    implementation(libs.pdfbox.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.play.services.auth)

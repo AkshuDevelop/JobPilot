@@ -1,6 +1,7 @@
 package com.jobpilot.app.automation
 
 import android.content.Context
+import com.jobpilot.app.automation.ai.AiRateLimiter
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.model.AiProviderType
 import com.jobpilot.app.data.model.GeminiEvaluationResult
@@ -40,7 +41,8 @@ class GeminiClient(
     private val context: Context,
     private val httpClient: OkHttpClient,
     private val json: Json,
-    private val keyVault: SecureKeyVault
+    private val keyVault: SecureKeyVault,
+    private val rateLimiter: AiRateLimiter = AiRateLimiter.shared
 ) : AiProvider {
 
     override val type: AiProviderType = AiProviderType.GEMINI
@@ -197,7 +199,7 @@ class GeminiClient(
             appendLine()
             appendLine("=== CANDIDATE MASTER RESUME (JSON) ===")
             appendLine(masterJson.take(MAX_RESUME_CHARS))
-            if (masterResumeRawText.isNotBlank()) {
+            if (masterResumeRawText.isNotBlank() && (masterResume.projects.isEmpty() || masterResume.skills.isEmpty())) {
                 appendLine()
                 appendLine("=== CANDIDATE MASTER RESUME (FULL RAW TEXT — AUTHORITATIVE SOURCE OF PROJECTS, EXPERIENCE, SKILLS & EDUCATION) ===")
                 appendLine(masterResumeRawText.take(MAX_RESUME_CHARS))
@@ -479,6 +481,7 @@ class GeminiClient(
         jsonMode: Boolean,
         temperature: Double
     ): Result<Pair<String, String>> {
+        rateLimiter.acquireIfNeeded()
         val rawPrimary = activeModel.ifBlank { DEFAULT_MODEL }
         val primary = if (rawPrimary.equals(LEGACY_DEPRECATED_MODEL, ignoreCase = true)) {
             DEFAULT_MODEL

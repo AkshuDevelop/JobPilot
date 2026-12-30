@@ -221,7 +221,13 @@ fun SmartApplySheet(
             val top = result?.candidates?.firstOrNull()
             bestContact = top
             if (emailTo.isBlank()) {
-                val foundEmail = result?.candidates?.firstOrNull { it.email.contains("@") }?.email.orEmpty()
+                val foundEmail = result?.candidates?.firstOrNull { cand ->
+                    cand.email.contains("@") &&
+                        isRealNamedHuman(cand) &&
+                        cand.source != "MX Suggested" &&
+                        cand.source != "Pattern Guess" &&
+                        !com.jobpilot.app.automation.EmailRecipientValidator.isBlockedForReferral(cand.email)
+                }?.email.orEmpty()
                 if (foundEmail.isNotBlank()) {
                     emailTo = foundEmail
                 }

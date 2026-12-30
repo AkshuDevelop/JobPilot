@@ -150,7 +150,7 @@ class NvidiaNimClient(
             appendLine()
             appendLine("=== CANDIDATE MASTER RESUME (JSON) ===")
             appendLine(masterJson.take(MAX_RESUME_CHARS))
-            if (masterResumeRawText.isNotBlank()) {
+            if (masterResumeRawText.isNotBlank() && (masterResume.projects.isEmpty() || masterResume.skills.isEmpty())) {
                 appendLine()
                 appendLine("=== MASTER RESUME RAW TEXT (SOURCE OF TRUTH) ===")
                 appendLine(masterResumeRawText.take(6000))
@@ -334,7 +334,7 @@ class NvidiaNimClient(
         var useJsonObjectFormat = jsonMode
         var lastError: Throwable? = null
 
-        for (attempt in 0..3) {
+        for (attempt in 0..2) {
             if (attempt == 0) {
                 rateLimiter.acquireIfNeeded()
             }
@@ -392,6 +392,18 @@ class NvidiaNimClient(
                         return Result.failure(IOException(friendly))
                     }
 
+                    val finishReason = runCatching {
+                        val root = json.parseToJsonElement(rawBody).jsonObject
+                        root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("finish_reason")
+                            ?.jsonPrimitive?.contentOrNull.orEmpty()
+                    }.getOrDefault("")
+                    if (finishReason.equals("length", ignoreCase = true) && !retriedEmptyContent) {
+                        retriedEmptyContent = true
+                        sendThinkingFlag = true
+                        resolvedMaxTokens = (resolvedMaxTokens * 2).coerceIn(DEFAULT_MAX_TOKENS, MAX_MAX_TOKENS)
+                        continue
+                    }
+
                     val content = extractMessageText(rawBody)
                     if (content.isNotBlank()) {
                         return Result.success(content)
@@ -400,7 +412,7 @@ class NvidiaNimClient(
                     if (!retriedEmptyContent) {
                         retriedEmptyContent = true
                         sendThinkingFlag = true
-                        resolvedMaxTokens = DEFAULT_MAX_TOKENS
+                        resolvedMaxTokens = maxOf(resolvedMaxTokens, DEFAULT_MAX_TOKENS)
                         continue
                     }
                     return Result.failure(IOException("NVIDIA NIM response did not contain text content."))
@@ -662,8 +674,14 @@ class NvidiaNimClient(
                     isRecommended = isNemotron
                 )
             }
-            val pinnedIds = PINNED_MODELS.map { it.id }.toSet()
-            return (PINNED_MODELS + parsed.filterNot { it.id in pinnedIds })
+            val parsedIds = parsed.map { it.id }.toSet()
+            val livePinned = if (parsed.isEmpty()) {
+                PINNED_MODELS
+            } else {
+                PINNED_MODELS.filter { it.id in parsedIds }
+            }
+            val livePinnedIds = livePinned.map { it.id }.toSet()
+            return (livePinned + parsed.filterNot { it.id in livePinnedIds })
                 .distinctBy { it.id }
                 .sortedWith(
                     compareByDescending<AiModelInfo> { it.id == DEFAULT_MODEL }

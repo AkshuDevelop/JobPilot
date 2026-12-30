@@ -5,6 +5,10 @@ import android.net.Uri
 import com.jobpilot.app.data.db.ResumeProfileEntity
 import com.jobpilot.app.data.model.ApplicantProfile
 import com.jobpilot.app.data.model.ResumeProfileData
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -221,6 +225,36 @@ class ResumeParser(
             val plain = String(bytes, StandardCharsets.UTF_8).cleanExtractedText()
             return plain to extractUrisFromText(plain)
         }
+
+        // Primary: pdfbox-android (handles /ObjStm compressed streams, per-font ToUnicode CMaps,
+        // literal strings, and real PDAnnotationLink / PDActionURI link annotations cleanly).
+        val pdfBoxResult = runCatching {
+            PDDocument.load(bytes).use { doc ->
+                val stripper = PDFTextStripper().apply {
+                    sortByPosition = true
+                }
+                val text = stripper.getText(doc).orEmpty()
+                    .replace("\r\n", "\n")
+                    .replace('\r', '\n')
+                    .replace(MULTI_NEWLINE_REGEX, "\n\n")
+                    .trim()
+                val uris = linkedSetOf<String>()
+                for (page in doc.pages) {
+                    val annotations = runCatching { page.annotations }.getOrDefault(emptyList())
+                    for (annot in annotations) {
+                        if (annot is PDAnnotationLink) {
+                            val action = annot.action
+                            if (action is PDActionURI && !action.uri.isNullOrBlank()) {
+                                uris.add(action.uri.trim())
+                            }
+                        }
+                    }
+                }
+                extractUrisFromText(text).forEach { uris.add(it) }
+                if (text.isNotBlank() || uris.isNotEmpty()) text to uris.toList() else null
+            }
+        }.getOrNull()
+        if (pdfBoxResult != null) return pdfBoxResult
 
         val uriSet = linkedSetOf<String>()
         extractUriAnnotationsFromText(rawLatin1, uriSet)
@@ -1134,7 +1168,7 @@ class ResumeParser(
             }
             val shiftedLetters = shiftedProbe.count { it in 'A'..'Z' || it in 'a'..'z' }
             val collapsedProbe = collapseInterCharSpaces(shiftedProbe).uppercase(Locale.US)
-            val hasResumeHeader = listOf("SUMMARY", "EDUCATION", "PROJECTS", "EXPERIENCE", "SKILLS", "AKSHAT")
+            val hasResumeHeader = listOf("SUMMARY", "EDUCATION", "PROJECTS", "EXPERIENCE", "SKILLS")
                 .any { collapsedProbe.contains(it) }
             val looksShifted = (rawSymbols >= rawLetters / 2 && shiftedLetters > rawLetters * 1.4) ||
                 (hasResumeHeader && !raw.uppercase(Locale.US).contains("EDUCATION") &&
@@ -1262,12 +1296,21 @@ class ResumeParser(
             }
             for (line in projLines) {
                 val isBullet = line.startsWith("•") || line.startsWith("-") || line.startsWith("*") || line.startsWith("▪")
+                val isContinuation = curProjBullets.isNotEmpty() &&
+                    line.first().isLowerCase() &&
+                    '|' !in line &&
+                    !line.contains(" — ") &&
+                    !line.contains(" - ") &&
+                    !YEAR_RANGE_END_REGEX.containsMatchIn(line)
                 if (isBullet) {
                     val b = line.removePrefix("•").removePrefix("-").removePrefix("*").removePrefix("▪").trim()
                     if (b.isNotBlank()) {
                         if (curProjTitle.isBlank()) curProjTitle = b.take(60)
                         curProjBullets += b
                     }
+                } else if (isContinuation) {
+                    val lastIdx = curProjBullets.lastIndex
+                    curProjBullets[lastIdx] = "${curProjBullets[lastIdx]} $line"
                 } else {
                     // Looks like a project header line
                     flushProject()
@@ -1308,9 +1351,16 @@ class ResumeParser(
             }
             for (line in expLines) {
                 val isBullet = line.startsWith("•") || line.startsWith("-") || line.startsWith("*") || line.startsWith("▪")
+                val isContinuation = curExpBullets.isNotEmpty() &&
+                    line.first().isLowerCase() &&
+                    '|' !in line &&
+                    !YEAR_RANGE_END_REGEX.containsMatchIn(line)
                 if (isBullet) {
                     val b = line.removePrefix("•").removePrefix("-").removePrefix("*").removePrefix("▪").trim()
                     if (b.isNotBlank()) curExpBullets += b
+                } else if (isContinuation) {
+                    val lastIdx = curExpBullets.lastIndex
+                    curExpBullets[lastIdx] = "${curExpBullets[lastIdx]} $line"
                 } else {
                     flushExp()
                     val parts = line.split('|').map { it.trim() }.filter { it.isNotBlank() }

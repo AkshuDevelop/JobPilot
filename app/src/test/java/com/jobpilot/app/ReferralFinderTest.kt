@@ -37,12 +37,13 @@ class ReferralFinderTest {
 
     @Test
     fun sourceRankFor_prefersVerifiedPersonalEmails() {
-        assertEquals(0, ReferralFinder.sourceRankFor("Job Post", "hr@acmetech.io"))
-        assertEquals(10, ReferralFinder.sourceRankFor("Apollo.io", "hr@acmetech.io"))
-        assertEquals(15, ReferralFinder.sourceRankFor("Hunter.io", "hr@acmetech.io"))
-        assertEquals(20, ReferralFinder.sourceRankFor("Web Discovery", "hr@acmetech.io"))
-        assertEquals(40, ReferralFinder.sourceRankFor("Web Discovery", ""))
-        assertEquals(40, ReferralFinder.sourceRankFor("Web Discovery", "info@acmetech.io"))
+        assertEquals(0, ReferralFinder.sourceRankFor("Job Post", "priya.sharma@acmetech.io"))
+        assertEquals(10, ReferralFinder.sourceRankFor("Apollo.io", "priya.sharma@acmetech.io"))
+        assertEquals(12, ReferralFinder.sourceRankFor("Hunter.io", "priya.sharma@acmetech.io"))
+        assertEquals(15, ReferralFinder.sourceRankFor("Web Discovery", "priya.sharma@acmetech.io"))
+        assertEquals(20, ReferralFinder.sourceRankFor("Web Discovery", ""))
+        assertEquals(20, ReferralFinder.sourceRankFor("Web Discovery", "info@acmetech.io"))
+        assertEquals(60, ReferralFinder.sourceRankFor("Pattern Guess", "priya.sharma@acmetech.io"))
     }
 
     @Test

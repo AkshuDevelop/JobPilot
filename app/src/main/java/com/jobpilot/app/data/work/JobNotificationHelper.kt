@@ -68,7 +68,7 @@ object JobNotificationHelper {
             }.thenByDescending { it.matchScore }
         )
         val top = sorted.take(3)
-        val count = newJobs.size
+        val count = highScoreJobs.size
         val topJob = top.first()
 
         val title = if (count == 1) {

@@ -110,9 +110,7 @@ object JobValidityChecker {
     }
 
     private val ASSIGNMENT_TRAP_KEYWORDS = listOf(
-        "assignment", "test task", "sample work", "trial work", "take home",
-        "home assignment", "coding test", "technical test", "skill test",
-        "free work", "spec work", "unpaid assignment", "pilot project"
+        "unpaid assignment", "free work", "spec work", "unpaid trial", "pay to apply", "sample work without pay"
     )
 
     private val COURSE_FEE_KEYWORDS = listOf(
@@ -236,7 +234,7 @@ object JobValidityChecker {
     )
 
     private val US_STATE_LOC_REGEX = Regex(
-        "(?:,\\s*|\\b)(CA|NY|TX|WA|MA)(?:\\b|\\s*$)"
+        ",\\s*(CA|NY|TX|WA|MA)\\b"
     )
 
     private val INDIAN_CITY_NAMES = listOf(

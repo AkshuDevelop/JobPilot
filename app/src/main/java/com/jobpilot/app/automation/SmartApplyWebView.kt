@@ -375,6 +375,8 @@ fun disposeWebView(wv: WebView?) {
 @Stable
 class SmartApplyController {
     internal var webView: WebView? = null
+    @Volatile
+    internal var activePdfFile: File? = null
 
     fun loadUrl(url: String) {
         val safeUrl = url.trim().let {
@@ -608,7 +610,34 @@ class SmartApplyController {
         val escapedVal = JSONObject.quote(action.value)
 
         return when (type) {
-            "click", "attach_pdf" -> {
+            "attach_pdf" -> {
+                val pdf = activePdfFile
+                if (pdf != null && pdf.exists() && pdf.length() > 0L) {
+                    val uploaded = suspendCancellableCoroutine { cont ->
+                        uploadResumeViaDataTransfer(pdf, action.idx) { ok ->
+                            if (cont.isActive) cont.resume(ok)
+                        }
+                    }
+                    if (uploaded) return true
+                }
+                val script = """
+                    (function() {
+                      $FIND_BY_JP_IDX_JS
+                      const el = findByJpIdx(document, "${action.idx}");
+                      if (!el) return false;
+                      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+                      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+                      el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                      if (typeof el.click === 'function') el.click();
+                      return true;
+                    })();
+                """.trimIndent()
+                evalBoolJs(wv, script)
+            }
+
+            "click" -> {
                 val script = """
                     (function() {
                       $FIND_BY_JP_IDX_JS
@@ -1195,11 +1224,12 @@ class SmartApplyController {
               const authEls = [];
               collectRoots(document, 'input[type="password"], input[autocomplete="one-time-code"], input[name*="otp" i], input[id*="otp" i], input[placeholder*="otp" i], input[placeholder*="verification code" i], input[aria-label*="one-time" i]', authEls);
               const captchaEls = [];
-              collectRoots(document, 'iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], iframe[title*="recaptcha" i], iframe[title*="hcaptcha" i], iframe[title*="challenge" i], .g-recaptcha, .h-captcha, .cf-turnstile', captchaEls);
+              collectRoots(document, 'iframe[src*="recaptcha" i]:not([src*="size=invisible" i]), iframe[src*="hcaptcha" i]:not([src*="invisible" i]), iframe[src*="turnstile" i], iframe[title*="recaptcha challenge" i], .g-recaptcha:not(.grecaptcha-badge), .h-captcha, .cf-turnstile', captchaEls);
               const hasLoginOrCaptcha = authEls.some(e => !e.disabled && isVis(e)) || captchaEls.some(e => {
                 if (!isVis(e)) return false;
+                if (e.closest && e.closest('.grecaptcha-badge')) return false;
                 const r = e.getBoundingClientRect ? e.getBoundingClientRect() : { width: 0, height: 0 };
-                return r.width >= 20 && r.height >= 20;
+                return r.width >= 60 && r.height >= 40;
               });
               const finalSubmitPattern = /\b(submit application|submit|send application)\b/i;
               const submitBtns = [];
@@ -1484,11 +1514,12 @@ class SmartApplyController {
               const authEls = [];
               collectRoots(document, 'input[type="password"], input[autocomplete="one-time-code"], input[name*="otp" i], input[id*="otp" i], input[placeholder*="otp" i], input[placeholder*="verification code" i], input[aria-label*="one-time" i]', authEls);
               const captchaEls = [];
-              collectRoots(document, 'iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], iframe[title*="recaptcha" i], iframe[title*="hcaptcha" i], iframe[title*="challenge" i], .g-recaptcha, .h-captcha, .cf-turnstile', captchaEls);
+              collectRoots(document, 'iframe[src*="recaptcha" i]:not([src*="size=invisible" i]), iframe[src*="hcaptcha" i]:not([src*="invisible" i]), iframe[src*="turnstile" i], iframe[title*="recaptcha challenge" i], .g-recaptcha:not(.grecaptcha-badge), .h-captcha, .cf-turnstile', captchaEls);
               const hasLoginOrCaptcha = authEls.some(e => !e.disabled && isVis(e)) || captchaEls.some(e => {
                 if (!isVis(e)) return false;
+                if (e.closest && e.closest('.grecaptcha-badge')) return false;
                 const r = e.getBoundingClientRect ? e.getBoundingClientRect() : { width: 0, height: 0 };
-                return r.width >= 20 && r.height >= 20;
+                return r.width >= 60 && r.height >= 40;
               });
               const finalSubmitPattern = /\b(submit application|submit|send application)\b/i;
               const submitBtns = [];
@@ -1676,6 +1707,12 @@ fun SmartApplyWebView(
                                 tempWebView = popup
                                 transport.webView = popup
                                 resultMsg.sendToTarget()
+                                // Prevent about:blank popup leaks if neither callback fires within 6s
+                                parentWebView.postDelayed({
+                                    val leftover = tempWebView
+                                    tempWebView = null
+                                    disposeWebView(leftover)
+                                }, 6000L)
                                 true
                             } catch (_: Throwable) {
                                 false
@@ -1759,6 +1796,7 @@ fun SmartApplyWebView(
                     }
 
                     controller.webView = this
+                    controller.activePdfFile = tailoredPdfFile
                     if (url.isNotBlank()) {
                         controller.loadUrl(url)
                     }

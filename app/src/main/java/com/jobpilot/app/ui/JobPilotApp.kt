@@ -327,7 +327,7 @@ fun JobPilotApp(container: AppContainer) {
                     resume = resumeProfile,
                     settings = settings
                 )
-                val reply = container.geminiClient.chatWithAssistant(text, liveContext)
+                val reply = container.aiRouter.chatWithAssistant(text, liveContext)
                     .getOrElse {
                         AssistantHelper.buildLocalCategorizedReply(
                             userPrompt = text,
@@ -801,7 +801,8 @@ fun JobPilotApp(container: AppContainer) {
                         jobContactEmail = targetJob.contactEmail,
                         jobContactName = targetJob.contactName,
                         jobDescription = targetJob.description,
-                        jobUrl = targetJob.url
+                        jobUrl = targetJob.url,
+                        candidateName = settings.applicantProfile.fullName.ifBlank { resumeProfile?.fullName.orEmpty() }
                     )
                 },
                 aiRouter = container.aiRouter,
@@ -840,7 +841,8 @@ fun JobPilotApp(container: AppContainer) {
                         jobContactEmail = contactEmail,
                         jobContactName = contactName,
                         jobDescription = job.description,
-                        jobUrl = job.url
+                        jobUrl = job.url,
+                        candidateName = settings.applicantProfile.fullName.ifBlank { resumeProfile?.fullName.orEmpty() }
                     )
                 },
                 onOpenLinkedInAuthenticated = { url ->
@@ -1017,6 +1019,7 @@ fun JobPilotApp(container: AppContainer) {
                     container.keyVault.geminiApiKey = ""
                     container.keyVault.serperApiKey = ""
                     container.keyVault.apolloApiKey = ""
+                    container.keyVault.hunterApiKey = ""
                     showApiKeysSheet = false
                     showToast("API keys cleared")
                 }

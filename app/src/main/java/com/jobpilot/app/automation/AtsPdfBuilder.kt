@@ -42,7 +42,8 @@ class AtsPdfBuilder(private val context: Context) {
 
     suspend fun buildResumePdf(
         resume: TailoredResumeOutput,
-        targetRole: String
+        targetRole: String,
+        jobId: Long = 0L
     ): GeneratedPdfResult = withContext(Dispatchers.IO) {
         val trimLog = mutableListOf<String>()
         var working = deepCopy(resume)
@@ -148,9 +149,37 @@ class AtsPdfBuilder(private val context: Context) {
             fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
         }
 
-        val resumesDir = File(context.filesDir, "resumes").apply { mkdirs() }
+        // Trim Step 6: If still overflowing, trim oldest experience bullets before considering page 2
+        if (fitResult.totalHeight > fitResult.maxContentHeight && working.experiences.size > 1) {
+            var trimmedOld = 0
+            working = working.copy(
+                experiences = working.experiences.mapIndexed { idx, exp ->
+                    if (idx == working.experiences.lastIndex && exp.bullets.size > 1) {
+                        trimmedOld += exp.bullets.size - 1
+                        exp.copy(bullets = exp.bullets.take(1))
+                    } else exp
+                }
+            )
+            if (trimmedOld > 0) {
+                trimLog += "Trimmed $trimmedOld bullet(s) from oldest experience entry to fit 1 page."
+                fitResult = layoutAndMeasure(working, marginPt, sectionGapPt, itemGapPt, lineSpacingFactor)
+            }
+        }
+
+        val resumesRoot = File(context.filesDir, "resumes").apply { mkdirs() }
+        val resumesDir = if (jobId > 0L) {
+            File(resumesRoot, "job_$jobId").apply { mkdirs() }
+        } else {
+            resumesRoot
+        }
         val filename = buildSafeFilename(working.fullName, targetRole)
         val outFile = File(resumesDir, filename)
+
+        val stillOverflows = fitResult.totalHeight > fitResult.maxContentHeight
+        val pageCount = if (stillOverflows) 2 else 1
+        if (stillOverflows) {
+            trimLog += "Content exceeded 1 page after trimming; spilled cleanly onto page 2."
+        }
 
         val document = PdfDocument()
         try {
@@ -168,6 +197,24 @@ class AtsPdfBuilder(private val context: Context) {
             )
             document.finishPage(page)
 
+            if (stillOverflows) {
+                val pageInfo2 = PdfDocument.PageInfo.Builder(PAGE_WIDTH_PT, PAGE_HEIGHT_PT, 2).create()
+                val page2 = document.startPage(pageInfo2)
+                page2.canvas.drawColor(Color.WHITE)
+                page2.canvas.save()
+                page2.canvas.translate(0f, -(PAGE_HEIGHT_PT - marginPt * 2f))
+                drawDocument(
+                    canvas = page2.canvas,
+                    resume = working,
+                    marginPt = marginPt,
+                    sectionGapPt = sectionGapPt,
+                    itemGapPt = itemGapPt,
+                    lineSpacingFactor = lineSpacingFactor
+                )
+                page2.canvas.restore()
+                document.finishPage(page2)
+            }
+
             FileOutputStream(outFile).use { fos ->
                 document.writeTo(fos)
             }
@@ -178,7 +225,7 @@ class AtsPdfBuilder(private val context: Context) {
         GeneratedPdfResult(
             file = outFile,
             filename = filename,
-            pageCount = 1,
+            pageCount = pageCount,
             appliedBodyPt = BODY_PT,
             appliedMarginPt = marginPt,
             trimLog = trimLog
@@ -465,15 +512,21 @@ class AtsPdfBuilder(private val context: Context) {
         lineHeight: Float
     ): Float {
         val baseline = y + BODY_PT
-        val rightWidth = if (rightText.isNotBlank()) rightPaint.measureText(rightText) else 0f
-        val availableLeftWidth = (contentWidth - rightWidth - 10f).coerceAtLeast(100f)
+        val gapPt = 10f
+        val maxRightWidth = contentWidth * 0.38f
+        val safeRight = if (rightText.isNotBlank()) {
+            val rLines = wrapText(rightText, maxRightWidth, rightPaint)
+            rLines.firstOrNull().orEmpty()
+        } else ""
+        val rightWidth = if (safeRight.isNotBlank()) rightPaint.measureText(safeRight) else 0f
+        val availableLeftWidth = (contentWidth - rightWidth - gapPt).coerceAtLeast(80f)
 
         val leftLines = wrapText(leftText, availableLeftWidth, leftPaint)
         leftLines.forEachIndexed { idx, line ->
             val lineY = baseline + (idx * lineHeight)
             canvas?.drawText(line, x, lineY, leftPaint)
-            if (idx == 0 && rightText.isNotBlank()) {
-                canvas?.drawText(rightText, x + contentWidth - rightWidth, lineY, rightPaint)
+            if (idx == 0 && safeRight.isNotBlank()) {
+                canvas?.drawText(safeRight, x + contentWidth - rightWidth, lineY, rightPaint)
             }
         }
         return y + (leftLines.size * lineHeight)
@@ -522,6 +575,7 @@ class AtsPdfBuilder(private val context: Context) {
 
     private fun wrapText(text: String, maxWidth: Float, paint: Paint): List<String> {
         if (text.isBlank()) return emptyList()
+        val safeMax = maxWidth.coerceAtLeast(24f)
         val result = mutableListOf<String>()
         text.split('\n').forEach { paragraph ->
             val words = paragraph.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -529,11 +583,30 @@ class AtsPdfBuilder(private val context: Context) {
             var current = StringBuilder()
             for (word in words) {
                 val candidate = if (current.isEmpty()) word else "$current $word"
-                if (paint.measureText(candidate) <= maxWidth) {
+                if (paint.measureText(candidate) <= safeMax) {
                     current = StringBuilder(candidate)
                 } else {
-                    if (current.isNotEmpty()) result += current.toString()
-                    current = StringBuilder(word)
+                    if (current.isNotEmpty()) {
+                        result += current.toString()
+                        current = StringBuilder()
+                    }
+                    // Break unbroken tokens (long URLs/emails) by character using paint.breakText
+                    if (paint.measureText(word) > safeMax) {
+                        var start = 0
+                        while (start < word.length) {
+                            val count = paint.breakText(word, start, word.length, true, safeMax, null)
+                                .coerceAtLeast(1)
+                            val chunk = word.substring(start, start + count)
+                            if (start + count < word.length) {
+                                result += chunk
+                            } else {
+                                current = StringBuilder(chunk)
+                            }
+                            start += count
+                        }
+                    } else {
+                        current = StringBuilder(word)
+                    }
                 }
             }
             if (current.isNotEmpty()) result += current.toString()
@@ -579,7 +652,7 @@ class AtsPdfBuilder(private val context: Context) {
         const val PAGE_WIDTH_PT = 612
         const val PAGE_HEIGHT_PT = 792
         const val MIN_MARGIN_PT = 36f // 0.5 inch hard floor
-        const val DEFAULT_MARGIN_PT = 36f // Crisp 0.5 in margin floor to preserve full project depth
+        const val DEFAULT_MARGIN_PT = 40f // 0.55 in crisp default margin
         const val BODY_PT = 10f // 10 pt hard floor
         const val HEADING_PT = 11.5f
         const val NAME_PT = 16.5f

@@ -25,17 +25,17 @@ object EmailIntentHelper {
         pdfFile: File? = null
     ): Result<Unit> {
         val cleanTo = to.trim()
-        if (cleanTo.isNotBlank() && EmailRecipientValidator.isBlocked(cleanTo)) {
+        val recipients = cleanTo.split(',', ';')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toTypedArray()
+        val blockedRecipient = recipients.firstOrNull { EmailRecipientValidator.isBlocked(it) }
+        if (blockedRecipient != null) {
             return Result.failure(
-                IllegalArgumentException("Blocked recipient: '$cleanTo' is a job-board or generic role mailbox and cannot receive outreach.")
+                IllegalArgumentException("Blocked recipient: '$blockedRecipient' is a job-board or generic role mailbox and cannot receive outreach.")
             )
         }
         return runCatching {
-            val recipients = cleanTo.split(',', ';')
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .toTypedArray()
-
             val intent = if (pdfFile != null && pdfFile.exists() && pdfFile.isFile) {
                 val uri: Uri = FileProvider.getUriForFile(
                     context,
@@ -48,6 +48,7 @@ object EmailIntentHelper {
                     putExtra(Intent.EXTRA_SUBJECT, subject)
                     putExtra(Intent.EXTRA_TEXT, body)
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri(pdfFile.name, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             } else {

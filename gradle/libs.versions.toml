@@ -12,6 +12,7 @@ datastore = "1.1.7"
 securityCrypto = "1.1.0-alpha07"
 okhttp = "4.12.0"
 jsoup = "1.18.3"
+pdfboxAndroid = "2.0.27.0"
 serializationJson = "1.8.1"
 coroutines = "1.10.2"
 playServicesAuth = "21.3.0"
@@ -45,6 +46,7 @@ androidx-security-crypto = { group = "androidx.security", name = "security-crypt
 
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
+pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serializationJson" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }

@@ -5,10 +5,13 @@ import java.util.Locale
 object LocationClusterHelper {
     private val CLUSTERS: List<List<String>> = listOf(
         listOf("Delhi", "New Delhi", "Gurgaon", "Gurugram", "Noida", "Greater Noida", "Faridabad", "Ghaziabad", "NCR", "Delhi NCR"),
-        listOf("Bangalore", "Bengaluru", "Whitefield", "Electronic City", "Mysore", "Mysuru"),
-        listOf("Mumbai", "Navi Mumbai", "Thane", "Pune"),
+        listOf("Bangalore", "Bengaluru", "Whitefield", "Electronic City"),
+        listOf("Mysore", "Mysuru"),
+        listOf("Mumbai", "Navi Mumbai", "Thane"),
+        listOf("Pune", "Pimpri-Chinchwad"),
         listOf("Hyderabad", "Secunderabad", "HITEC City", "Gachibowli"),
-        listOf("Chennai", "OMR", "Coimbatore"),
+        listOf("Chennai", "OMR"),
+        listOf("Coimbatore"),
         listOf("Kolkata", "Salt Lake", "New Town"),
         listOf("Chandigarh", "Mohali", "Panchkula")
     )

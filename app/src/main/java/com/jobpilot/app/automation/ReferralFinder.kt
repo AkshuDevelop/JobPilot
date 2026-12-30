@@ -33,7 +33,8 @@ data class ReferralSearchResult(
     val linkedInSearchUrl: String,
     val sourcesUsed: List<String>,
     val errors: List<String>,
-    val suggestedDmMessage: String = ""
+    val suggestedDmMessage: String = "",
+    val companyCareersFallbackEmail: String? = null
 )
 
 /**
@@ -200,7 +201,10 @@ class ReferralFinder(
         }
 
         // Stage 3b: Zero-key public web discovery for referring/hiring posts & LinkedIn profiles
-        if (collected.size < 3) {
+        val namedHumanCount = collected.count { c ->
+            c.name.contains(" ") && !EmailRecipientValidator.isRoleOrCareersMailbox(c.email)
+        }
+        if (namedHumanCount < 3) {
             runCatching {
                 searchPublicWebPeople(cleanCompany, cleanRole, cookieHeader)
             }.onSuccess { results ->
@@ -213,47 +217,41 @@ class ReferralFinder(
             }
         }
 
-        // Stage 4: DNS/domain-resolution verified pattern fallback (clearly labeled Suggested)
-        if (collected.none { it.email.isNotBlank() } && resolvedDomain.isNotBlank()) {
-            val dnsOk = domainResolves(resolvedDomain)
-            if (dnsOk) {
-                val topNamed = collected.firstOrNull {
-                    it.name.contains(" ") && !it.name.contains("Team", ignoreCase = true)
-                }
-                if (topNamed != null) {
-                    val parts = topNamed.name.trim().split(Regex("\\s+"))
-                    val patternEmail = patternFallbackEmail(parts.first(), parts.last(), resolvedDomain)
-                    if (patternEmail != null && !EmailRecipientValidator.isBlocked(patternEmail)) {
-                        collected.add(
-                            ReferralCandidate(
-                                name = topNamed.name,
-                                title = topNamed.title.ifBlank { "Recruiter / Team" },
-                                company = cleanCompany,
-                                linkedInUrl = topNamed.linkedInUrl,
-                                email = patternEmail,
-                                source = "MX Suggested",
-                                snippet = "MX Verified Domain · Suggested"
-                            )
+        // Stage 4: Separate generic careers fallback (NEVER placed inside human referral candidates!)
+        var careersFallbackEmail: String? = null
+        val verbatimCareers = collected
+            .map { it.email.trim() }
+            .firstOrNull { it.isNotBlank() && EmailRecipientValidator.isRoleOrCareersMailbox(it) && !EmailRecipientValidator.isBlocked(it) }
+        if (verbatimCareers != null) {
+            careersFallbackEmail = verbatimCareers
+        }
+
+        if (collected.none { it.email.isNotBlank() && !EmailRecipientValidator.isBlockedForReferral(it.email) } && resolvedDomain.isNotBlank()) {
+            val hasMx = hasMxRecordViaDoH(resolvedDomain)
+            val topNamed = collected.firstOrNull {
+                it.name.contains(" ") && !it.name.contains("Team", ignoreCase = true)
+            }
+            if (topNamed != null) {
+                val parts = topNamed.name.trim().split(Regex("\\s+"))
+                val patternEmail = patternFallbackEmail(parts.first(), parts.last(), resolvedDomain)
+                if (patternEmail != null && !EmailRecipientValidator.isBlockedForReferral(patternEmail)) {
+                    val label = if (hasMx) "MX Verified · Pattern Guess" else "Pattern Guess (MX Unverified)"
+                    collected.add(
+                        ReferralCandidate(
+                            name = topNamed.name,
+                            title = topNamed.title.ifBlank { "Recruiter / Team" },
+                            company = cleanCompany,
+                            linkedInUrl = topNamed.linkedInUrl,
+                            email = patternEmail,
+                            source = "Pattern Guess",
+                            snippet = label
                         )
-                    }
+                    )
+                    sourcesUsed.add(label)
                 }
-                listOf("careers", "hr").forEach { prefix ->
-                    val email = "$prefix@$resolvedDomain"
-                    if (!EmailRecipientValidator.isBlocked(email)) {
-                        collected.add(
-                            ReferralCandidate(
-                                name = "$cleanCompany ${prefix.replaceFirstChar { it.titlecase(Locale.US) }}",
-                                title = "MX Verified Domain · Suggested",
-                                company = cleanCompany,
-                                linkedInUrl = "",
-                                email = email,
-                                source = "MX Suggested",
-                                snippet = "MX Verified Domain · Suggested"
-                            )
-                        )
-                    }
-                }
-                sourcesUsed.add("MX Verified Domain · Suggested")
+            }
+            if (careersFallbackEmail == null && hasMx) {
+                careersFallbackEmail = "careers@$resolvedDomain"
             }
         }
 
@@ -286,11 +284,14 @@ class ReferralFinder(
             .sortedBy { rankCandidate(it, cleanRole) }
 
         ReferralSearchResult(
-            candidates = ranked,
+            candidates = ranked.filterNot {
+                it.email.isNotBlank() && EmailRecipientValidator.isBlockedForReferral(it.email)
+            },
             linkedInSearchUrl = linkedInSearchUrl,
             sourcesUsed = sourcesUsed,
             errors = errors,
-            suggestedDmMessage = suggestedDm
+            suggestedDmMessage = suggestedDm,
+            companyCareersFallbackEmail = careersFallbackEmail
         )
     }
 
@@ -737,16 +738,19 @@ class ReferralFinder(
         }
 
         /**
-         * Source rank component (lower = better). Public & pure so it can be unit-tested directly.
+         * Source rank component (lower = better). Named verified humans ALWAYS outrank
+         * pattern guesses and generic mailboxes.
          */
         fun sourceRankFor(source: String, email: String): Int {
-            val hasPersonalEmail = email.isNotBlank() && !isGenericNonHumanEmail(email)
+            val isHumanEmail = email.isNotBlank() && !EmailRecipientValidator.isBlockedForReferral(email)
             return when {
-                source == "Job Post" && email.isNotBlank() -> 0
-                source == "Apollo.io" && hasPersonalEmail -> 10
-                source == "Hunter.io" && hasPersonalEmail -> 15
-                hasPersonalEmail -> 20
-                else -> 40
+                source == "Job Post" && isHumanEmail -> 0
+                source == "Apollo.io" && isHumanEmail -> 10
+                source == "Hunter.io" && isHumanEmail -> 12
+                source == "Pattern Guess" -> 60
+                source == "MX Suggested" -> 80
+                isHumanEmail -> 15
+                else -> 20 // Verified named LinkedIn human without email yet
             }
         }
 
@@ -789,29 +793,49 @@ class ReferralFinder(
         }
 
         /**
-         * Extracts a candidate company domain from a job posting URL.
-         * Handles direct company domains (careers.acmetech.io) and ATS board URLs
-         * (boards.greenhouse.io/acmetech/..., jobs.lever.co/acmetech/...).
-         * Never returns a job-board domain.
+         * Real DNS MX check using Google DNS-over-HTTPS (`type == 15`).
+         * Returns false on failure/timeout — never falsely claims MX verification!
+         */
+        fun hasMxRecordViaDoH(domain: String): Boolean {
+            val clean = domain.trim().lowercase(Locale.US)
+            if (clean.isBlank() || !clean.contains('.')) return false
+            return runCatching {
+                val url = java.net.URL("https://dns.google/resolve?name=${URLEncoder.encode(clean, "UTF-8")}&type=MX")
+                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    requestMethod = "GET"
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                body.contains("\"type\":15") || body.contains("\"type\": 15")
+            }.getOrDefault(false)
+        }
+
+        private val MULTI_PART_SUFFIXES = setOf(
+            "co.in", "co.uk", "com.au", "org.in", "ac.in", "net.in", "gov.in", "co.jp", "com.sg"
+        )
+
+        /**
+         * Extracts a candidate company domain from a job posting URL, properly preserving
+         * multi-part public suffixes (`careers.razorpay.co.in` -> `razorpay.co.in`).
+         * Never returns a job-board or ATS host.
          */
         fun extractCompanyDomainFromUrl(jobUrl: String): String? {
             if (jobUrl.isBlank()) return null
             val host = runCatching { java.net.URL(jobUrl).host.removePrefix("www.") }.getOrNull() ?: return null
             val lower = host.lowercase(Locale.US)
-            // Skip job-board / aggregator hosts
-            val jobBoardHosts = setOf(
-                "linkedin.com", "naukri.com", "indeed.com", "instahyre.com",
-                "wellfound.com", "unstop.com", "glassdoor.com", "internshala.com",
-                "monster.com", "foundit.in", "cutshort.io", "shiny.com"
-            )
-            if (lower in jobBoardHosts || lower.contains("linkedin.com") || lower.contains("indeed.com")) return null
-            // Direct company domain (e.g. careers.acmetech.io, hire.acmetech.com)
-            if (lower.contains(".") && !lower.contains("greenhouse.io") &&
-                !lower.contains("lever.co") && !lower.contains("ashbyhq.com") &&
-                !lower.contains("workday.com") && !lower.contains("greenhouse") &&
-                !lower.contains("lever") && !lower.contains("ashby")
-            ) {
+            if (EmailRecipientValidator.isJobBoardDomain(lower)) return null
+            val atsHosts = listOf("greenhouse.io", "lever.co", "ashbyhq.com", "workday.com", "myworkdayjobs.com", "workable.com")
+            val isAts = atsHosts.any { lower == it || lower.endsWith(".$it") }
+            if (lower.contains(".") && !isAts) {
                 val parts = lower.split(".")
+                if (parts.size >= 3) {
+                    val lastTwo = "${parts[parts.size - 2]}.${parts.last()}"
+                    if (lastTwo in MULTI_PART_SUFFIXES) {
+                        return parts.takeLast(3).joinToString(".")
+                    }
+                }
                 if (parts.size >= 2) {
                     return parts.takeLast(2).joinToString(".")
                 }

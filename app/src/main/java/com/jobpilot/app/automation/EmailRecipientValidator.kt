@@ -38,7 +38,14 @@ object EmailRecipientValidator {
         "notifications", "mailer-daemon", "abuse", "postmaster"
     )
 
-    /** Generic inbox mailboxes — allowed but deprioritized. */
+    /** Generic role/careers mailboxes — never valid as a personal human referrer. */
+    private val ROLE_OR_CAREERS_PREFIXES = setOf(
+        "careers", "career", "jobs", "hr", "talent", "recruiting", "recruitment",
+        "people", "hiring", "info", "contact", "team", "admin", "hello",
+        "enquiries", "inquiries"
+    )
+
+    /** Generic inbox mailboxes — allowed for direct apps (with warning), deprioritized. */
     private val DEMOTED_PREFIXES = setOf("info", "contact", "enquiries", "inquiries", "hello")
 
     private fun domainOf(email: String): String =
@@ -46,6 +53,19 @@ object EmailRecipientValidator {
 
     private fun prefixOf(email: String): String =
         email.substringBefore('@', "").trim().lowercase(Locale.US)
+
+    fun isJobBoardDomain(domain: String): Boolean {
+        val d = domain.trim().lowercase(Locale.US)
+        if (d.isBlank()) return false
+        return JOB_BOARD_DOMAINS.any { board -> d == board || d.endsWith(".$board") }
+    }
+
+    /** True when the mailbox is a generic careers/HR/company role inbox rather than a named person. */
+    fun isRoleOrCareersMailbox(email: String): Boolean {
+        val clean = email.trim()
+        if (!clean.contains('@')) return false
+        return prefixOf(clean) in ROLE_OR_CAREERS_PREFIXES
+    }
 
     /**
      * Classifies a recipient email address.
@@ -56,7 +76,7 @@ object EmailRecipientValidator {
         val domain = domainOf(clean)
         val prefix = prefixOf(clean)
         if (domain.isBlank() || prefix.isBlank()) return Classification.BLOCKED
-        if (domain in JOB_BOARD_DOMAINS) return Classification.BLOCKED
+        if (isJobBoardDomain(domain)) return Classification.BLOCKED
         if (prefix in GENERIC_PREFIXES) return Classification.BLOCKED
         if (prefix in DEMOTED_PREFIXES) return Classification.DEMOTED
         return Classification.CLEAR
@@ -64,6 +84,19 @@ object EmailRecipientValidator {
 
     /** True when the address must never be used as a recipient. */
     fun isBlocked(email: String): Boolean = classify(email) == Classification.BLOCKED
+
+    /**
+     * Strict referral policy: blocks ALL job-board domains (incl. subdomains),
+     * generic prefixes, AND generic role/careers mailboxes (`careers@`, `hr@`, `jobs@`, etc.).
+     */
+    fun isBlockedForReferral(email: String): Boolean =
+        isBlocked(email) || isRoleOrCareersMailbox(email)
+
+    /**
+     * Direct-application policy: blocks job-board domains and generic complaint/support prefixes;
+     * role mailboxes (`careers@`, `hr@`) are permitted only with explicit UI warning.
+     */
+    fun isBlockedForDirectApplication(email: String): Boolean = isBlocked(email)
 
     /** True when the address is a generic inbox that should be deprioritized. */
     fun isDemoted(email: String): Boolean = classify(email) == Classification.DEMOTED

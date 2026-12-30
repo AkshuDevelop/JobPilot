@@ -36,6 +36,7 @@ import com.jobpilot.app.data.security.KeyVaultStatus
 import com.jobpilot.app.data.security.SecureKeyVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -372,27 +373,16 @@ class JobPilotRepository(
     }
 
     suspend fun purgeInvalidSearchJobs(): Int = withContext(Dispatchers.IO) {
-        val settings = preferences.getSettingsSnapshot()
-        val preferredLocs = LocationClusterHelper.parseLocationList(settings.preferredLocations)
         val allJobs = jobDao.getAllJobs()
+        val protectedJobIds = applicationDao.observeAll().first().map { it.jobId }.toSet()
         var purged = 0
         for (job in allJobs) {
+            // NEVER delete user-saved jobs or jobs with an existing ApplicationEntity!
+            if (job.isSaved || job.id in protectedJobIds) continue
             val badUrl = !JobUrlFilter.isIndividualJobUrl(job.url, job.title)
             val badCompany = JdPageFetcher.isPlaceholderCompany(job.company)
             val closedMarker = JdPageFetcher.detectClosedReason(job.description)
-            val gateFailed = !JobValidityChecker.passesDeterministicGate(
-                title = job.title,
-                location = job.location,
-                description = job.description,
-                userCountry = settings.country,
-                preferredLocations = preferredLocs,
-                includeRemote = settings.includeRemote,
-                selectedSeniorities = settings.selectedSeniorities,
-                selectedJobTypes = settings.selectedJobTypes,
-                expandNearby = settings.expandNearbyCities,
-                isRemote = job.isRemote
-            ).passed
-            if (badUrl || badCompany || closedMarker.isNotBlank() || gateFailed) {
+            if (badUrl || badCompany || closedMarker.isNotBlank()) {
                 jobDao.deleteById(job.id)
                 purged++
             }

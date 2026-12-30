@@ -32,7 +32,7 @@ class LocationClusterHelperTest {
         assertTrue("bengaluru" in expanded)
         assertTrue("whitefield" in expanded)
         assertTrue("electronic city" in expanded)
-        assertTrue("mysore" in expanded)
+        assertFalse("mysore" in expanded)
     }
 
     @Test

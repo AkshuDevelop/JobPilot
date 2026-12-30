@@ -306,7 +306,12 @@ object EmailDraftBuilder {
         val projLine = if (matchedProjects.isNotEmpty()) {
             val proj = matchedProjects.first()
             val stack = if (proj.techStack.isNotBlank()) " using ${proj.techStack}" else ""
-            "I built ${proj.title}${stack} — ${proj.bullets.firstOrNull { it.isNotBlank() }?.trim()?.trimEnd('.') ?: ""}."
+            val firstBullet = proj.bullets.firstOrNull { it.isNotBlank() }?.trim()?.trimEnd('.')
+            if (!firstBullet.isNullOrBlank()) {
+                "I built ${proj.title}${stack} — $firstBullet."
+            } else {
+                "I built ${proj.title}${stack}."
+            }
         } else {
             "I build hands-on software and ship production features."
         }
