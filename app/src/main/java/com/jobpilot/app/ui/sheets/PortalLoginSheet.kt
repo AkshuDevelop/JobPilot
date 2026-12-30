@@ -73,6 +73,30 @@ import com.jobpilot.app.ui.theme.JobPilotTheme
 private const val LOGIN_WEBVIEW_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+private fun teardownWebViewSafely(webView: WebView?) {
+    if (webView == null) return
+    try {
+        webView.stopLoading()
+    } catch (_: Throwable) {
+    }
+    try {
+        webView.loadUrl("about:blank")
+    } catch (_: Throwable) {
+    }
+    try {
+        webView.clearHistory()
+    } catch (_: Throwable) {
+    }
+    try {
+        webView.removeAllViews()
+    } catch (_: Throwable) {
+    }
+    try {
+        webView.destroy()
+    } catch (_: Throwable) {
+    }
+}
+
 /**
  * Full-screen in-window authenticated portal login WebView overlay.
  *
@@ -171,8 +195,12 @@ fun PortalLoginSheet(
             runCatching { pendingFileCallback?.onReceiveValue(null) }
             pendingFileCallback = null
             runCatching { CookieManager.getInstance().flush() }
-            runCatching { popupWebView?.destroy() }
-            runCatching { webViewRef?.destroy() }
+            val popup = popupWebView
+            popupWebView = null
+            val main = webViewRef
+            webViewRef = null
+            teardownWebViewSafely(popup)
+            teardownWebViewSafely(main)
         }
     }
 

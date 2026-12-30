@@ -120,8 +120,7 @@ class PortalCrawler(private val context: Context) {
                     .trim()
                 if (cleaned.length >= 120) cleaned.take(5000) else null
             } finally {
-                webView?.stopLoading()
-                webView?.destroy()
+                teardownWebView(webView)
             }
         }
     }
@@ -166,11 +165,19 @@ class PortalCrawler(private val context: Context) {
                 }
                 lastParsed.take(MAX_JOBS_PER_PORTAL)
             } finally {
-                webView?.stopLoading()
-                webView?.destroy()
+                teardownWebView(webView)
             }
         }
     } ?: emptyList()
+
+    private fun teardownWebView(webView: WebView?) {
+        if (webView == null) return
+        runCatching { webView.stopLoading() }
+        runCatching { webView.loadUrl("about:blank") }
+        runCatching { webView.clearHistory() }
+        runCatching { webView.removeAllViews() }
+        runCatching { webView.destroy() }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createConfiguredWebView(): WebView {

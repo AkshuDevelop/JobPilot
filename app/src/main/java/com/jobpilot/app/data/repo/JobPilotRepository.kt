@@ -26,6 +26,8 @@ import com.jobpilot.app.data.network.FeedScanner
 import com.jobpilot.app.data.network.JdPageFetcher
 import com.jobpilot.app.data.network.JobUrlFilter
 import com.jobpilot.app.automation.EmailRecipientValidator
+import com.jobpilot.app.automation.ai.BatchJobCandidate
+import com.jobpilot.app.automation.ai.BatchJobScorer
 import com.jobpilot.app.data.network.ManualPostParser
 import com.jobpilot.app.data.network.SerperClient
 import com.jobpilot.app.data.prefs.AppPreferences
@@ -87,6 +89,19 @@ class JobPilotRepository(
      */
     @Volatile
     var renderedJdFetcher: (suspend (String) -> String?)? = null
+
+    /**
+     * Shared thread-safe batch scorer with `url + SHA-256(description)` LRU cache
+     * so pre-filtered jobs are never scored twice.
+     */
+    val batchJobScorer: BatchJobScorer = BatchJobScorer()
+
+    /**
+     * Optional batch AI scoring callback wired in AppContainer (routed through [com.jobpilot.app.automation.AiRouter]
+     * using `AiTaskProfile.STRUCTURED_FAST`). Takes `(systemPrompt, userPrompt)` and returns raw JSON.
+     */
+    @Volatile
+    var batchScoreLlm: (suspend (systemPrompt: String, userPrompt: String) -> Result<String>)? = null
 
     private val jdPageFetcher: JdPageFetcher by lazy {
         JdPageFetcher(okhttp3.OkHttpClient())
@@ -297,6 +312,45 @@ class JobPilotRepository(
         updated
     }
 
+    /**
+     * Scores up to [BatchJobScorer.MAX_BATCH_SIZE] pre-filtered [jobs] via [batchJobScorer]
+     * and [batchScoreLlm], persisting updated `matchScore` and `matchRationale` into Room.
+     */
+    suspend fun scoreJobsInBatch(
+        jobs: List<JobEntity>,
+        candidateSummary: String
+    ): List<JobEntity> = withContext(Dispatchers.IO) {
+        val llm = batchScoreLlm ?: return@withContext jobs
+        if (jobs.isEmpty()) return@withContext jobs
+
+        val candidates = jobs.take(BatchJobScorer.MAX_BATCH_SIZE).map { job ->
+            BatchJobCandidate(
+                id = job.id,
+                title = job.title,
+                company = job.company,
+                location = job.location,
+                url = job.url,
+                description = job.description
+            )
+        }
+        val scores = runCatching {
+            batchJobScorer.scoreJobs(candidates, candidateSummary, llm)
+        }.getOrDefault(emptyMap())
+        if (scores.isEmpty()) return@withContext jobs
+
+        val now = System.currentTimeMillis()
+        jobs.map { job ->
+            val scored = scores[job.id] ?: return@map job
+            val updated = job.copy(
+                matchScore = scored.first.coerceIn(0, 100),
+                matchRationale = scored.second.ifBlank { job.matchRationale },
+                updatedAt = now
+            )
+            jobDao.update(updated)
+            updated
+        }
+    }
+
     suspend fun saveJobScoreAndValidity(
         jobId: Long,
         matchScore: Int,
@@ -500,8 +554,28 @@ class JobPilotRepository(
                 job
             }
         }
-        if (enrichedTop.isNotEmpty()) {
-            onQualifyingJobsDiscovered?.invoke(enrichedTop)
+        // 4. Batch AI score up to 8 pre-filtered newly discovered jobs in 1 LLM call (LRU cached)
+        val batchCandidates = buildList {
+            addAll(enrichedTop)
+            val seenIds = enrichedTop.mapTo(mutableSetOf()) { it.id }
+            insertedJobs
+                .sortedByDescending { it.matchScore }
+                .filter { it.id !in seenIds }
+                .take((BatchJobScorer.MAX_BATCH_SIZE - size).coerceAtLeast(0))
+                .forEach { add(it) }
+        }
+        val finalTop = if (batchCandidates.isNotEmpty() && batchScoreLlm != null) {
+            val candidateSummary = buildString {
+                if (targetRoles.isNotEmpty()) append("Roles: ").append(targetRoles.joinToString(", ")).append(". ")
+                if (resumeKeywords.isNotEmpty()) append("Skills: ").append(resumeKeywords.take(20).joinToString(", ")).append(". ")
+                if (currentSettings.preferredLocations.isNotBlank()) append("Locations: ").append(currentSettings.preferredLocations)
+            }.trim()
+            scoreJobsInBatch(batchCandidates, candidateSummary).sortedByDescending { it.matchScore }
+        } else {
+            enrichedTop
+        }
+        if (finalTop.isNotEmpty()) {
+            onQualifyingJobsDiscovered?.invoke(finalTop.take(5))
         }
         lastScanInsertedJobs = insertedJobs
         ScanSummary(

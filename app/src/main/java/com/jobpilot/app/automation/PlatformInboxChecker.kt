@@ -222,9 +222,12 @@ object PlatformInboxChecker {
         } catch (_: Throwable) {
             null
         } finally {
-            runCatching {
-                webView?.stopLoading()
-                webView?.destroy()
+            webView?.let { wv ->
+                try { wv.stopLoading() } catch (_: Throwable) {}
+                try { wv.loadUrl("about:blank") } catch (_: Throwable) {}
+                try { wv.clearHistory() } catch (_: Throwable) {}
+                try { wv.removeAllViews() } catch (_: Throwable) {}
+                try { wv.destroy() } catch (_: Throwable) {}
             }
         }
     }

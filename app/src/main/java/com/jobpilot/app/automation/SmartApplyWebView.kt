@@ -277,6 +277,50 @@ object SmartApplyAutofillHelper {
 }
 
 /**
+ * Compact execution diff returned by [SmartApplyController.executeBatchedPlan].
+ */
+data class BatchExecutionDiff(
+    val filled: Int = 0,
+    val selected: Int = 0,
+    val checked: Int = 0,
+    val clicked: Int = 0,
+    val uploaded: Int = 0,
+    val missed: Int = 0
+) {
+    val totalSucceeded: Int
+        get() = filled + selected + checked + clicked + uploaded
+
+    /**
+     * Returns a crisp 3-5 line diff summarizing the executed batch.
+     */
+    fun toSummary(): String = buildString {
+        appendLine("Applied: $totalSucceeded | Missed: $missed")
+        appendLine("Inputs: filled=$filled, selected=$selected, checked=$checked")
+        append("Actions: uploaded=$uploaded, clicked=$clicked")
+        if (missed > 0) {
+            appendLine()
+            append("Status: partial ($missed target not found)")
+        }
+    }
+}
+
+/**
+ * Full Chromium WebView teardown sequence safe against detached or already-destroyed views.
+ */
+fun disposeWebView(wv: WebView?) {
+    if (wv == null) return
+    try {
+        runCatching { wv.stopLoading() }
+        runCatching { wv.loadUrl("about:blank") }
+        runCatching { wv.clearHistory() }
+        runCatching { wv.removeAllViews() }
+        runCatching { wv.destroy() }
+    } catch (_: Throwable) {
+        // Safe teardown guard for Chromium lifecycle edge cases.
+    }
+}
+
+/**
  * Controller exposing safe JS form-field scanning & autofill for [SmartApplyWebView].
  * Walks both `document` and open `shadowRoot`s, supports React/Next.js/Vue/Google Forms,
  * `<select>`, `contenteditable`, and radio buttons (Yes/No questions).
@@ -403,6 +447,28 @@ class SmartApplyController {
     }
 
     /**
+     * Code-Mode Compact Indexed DOM Map: strips `<script>`, `<style>`, `<svg>`, base64 blobs,
+     * and hidden nodes, returning ONLY a compact numbered array of visible interactive controls
+     * (`id, tag, role, label, type, val, req, opts`) plus `url`, `pageHash`, `validationErrors`,
+     * `hasLoginOrCaptcha`, `hasVisibleFinalSubmit`, and `hasVisibleNextOrApply` — well under 4,000 chars.
+     */
+    suspend fun captureCompactDomMap(): String {
+        val wv = webView ?: return ""
+        return suspendCancellableCoroutine { cont ->
+            safeEvalJs(wv, CAPTURE_COMPACT_DOM_JS) { raw ->
+                val decoded = if (raw != null && raw.startsWith("\"")) {
+                    runCatching { JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault("")
+                } else {
+                    raw.orEmpty()
+                }
+                if (cont.isActive) {
+                    cont.resume(if (decoded == "null") "" else decoded.trim())
+                }
+            }
+        }
+    }
+
+    /**
      * Actively waits after clicking a button (`Apply`, `Easy Apply`, `Next`, `Continue`, `Review`)
      * until the URL, visible DOM/modal, or inline validation errors change (or [timeoutMs] expires).
      */
@@ -416,7 +482,7 @@ class SmartApplyController {
         // Initial short yield so JS click handlers can fire & start navigation/modal animation.
         delay(550L)
         while (System.currentTimeMillis() - started < timeoutMs) {
-            val snap = capturePageSnapshot()
+            val snap = captureCompactDomMap().ifBlank { capturePageSnapshot() }
             val obj = runCatching { JSONObject(snap) }.getOrNull()
             val curHash = obj?.optString("pageHash", "").orEmpty()
             val curUrl = obj?.optString("url", "").orEmpty()
@@ -436,19 +502,71 @@ class SmartApplyController {
     }
 
     /**
-     * Executes a single [AgentAction] (`click`, `fill`, `select_option`, `attach_pdf`) against
-     * the element marked with `data-jp-idx` from the latest [capturePageSnapshot].
+     * Executes a batch of [AgentAction] items (`fill`, `select_option`, `check`, `attach_pdf`, `click`)
+     * sequentially inside the WebView with React/Vue/Angular native setters, `input`/`change`/`blur`
+     * events, and same-origin `iframe`/`shadowRoot` traversal.
+     */
+    suspend fun executeBatchedPlan(actions: List<AgentAction>): BatchExecutionDiff {
+        var filled = 0
+        var selected = 0
+        var checked = 0
+        var clicked = 0
+        var uploaded = 0
+        var missed = 0
+        for (action in actions) {
+            val type = when (action.type.lowercase().trim()) {
+                "type" -> "fill"
+                "upload_resume", "attach_resume" -> "attach_pdf"
+                "checkbox", "toggle" -> "check"
+                else -> action.type.lowercase().trim()
+            }
+            val ok = executeAgentAction(action.copy(type = type))
+            if (!ok) {
+                missed++
+                continue
+            }
+            when (type) {
+                "fill" -> filled++
+                "select_option" -> {
+                    selected++
+                    delay(200L)
+                }
+                "check" -> checked++
+                "attach_pdf" -> uploaded++
+                "click" -> clicked++
+                else -> missed++
+            }
+        }
+        return BatchExecutionDiff(
+            filled = filled,
+            selected = selected,
+            checked = checked,
+            clicked = clicked,
+            uploaded = uploaded,
+            missed = missed
+        )
+    }
+
+    /**
+     * Executes a single [AgentAction] (`click`, `fill`, `select_option`, `check`, `attach_pdf`) against
+     * the element marked with `data-jp-idx` across light DOM, open `shadowRoot`s, and same-origin `iframe`s.
      */
     suspend fun executeAgentAction(action: AgentAction): Boolean {
         val wv = webView ?: return false
-        val type = action.type.lowercase()
+        val type = when (action.type.lowercase().trim()) {
+            "type" -> "fill"
+            "upload_resume", "attach_resume" -> "attach_pdf"
+            "checkbox", "toggle" -> "check"
+            else -> action.type.lowercase().trim()
+        }
         val escapedVal = JSONObject.quote(action.value)
 
         return when (type) {
             "click", "attach_pdf" -> {
                 val script = """
                     (function() {
-                      const el = document.querySelector('[data-jp-idx="${action.idx}"]');
+                      $FIND_BY_JP_IDX_JS
+                      const el = findByJpIdx(document, "${action.idx}");
                       if (!el) return false;
                       el.scrollIntoView({ behavior: 'instant', block: 'center' });
                       el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
@@ -465,8 +583,10 @@ class SmartApplyController {
             "fill" -> {
                 val script = """
                     (function() {
-                      const el = document.querySelector('[data-jp-idx="${action.idx}"]');
+                      $FIND_BY_JP_IDX_JS
+                      const el = findByJpIdx(document, "${action.idx}");
                       if (!el) return false;
+                      const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
                       const val = $escapedVal;
                       el.scrollIntoView({ behavior: 'instant', block: 'center' });
                       el.focus();
@@ -478,7 +598,7 @@ class SmartApplyController {
                         return true;
                       }
                       const lastVal = el.value;
-                      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                      const proto = el.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
                       const desc = Object.getOwnPropertyDescriptor(proto, 'value');
                       if (desc && desc.set) desc.set.call(el, val);
                       else el.value = val;
@@ -492,11 +612,47 @@ class SmartApplyController {
                 evalBoolJs(wv, script)
             }
 
+            "check" -> {
+                val script = """
+                    (function() {
+                      $FIND_BY_JP_IDX_JS
+                      const el = findByJpIdx(document, "${action.idx}");
+                      if (!el) return false;
+                      const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                      const raw = String($escapedVal || '').trim().toLowerCase();
+                      const wantChecked = !(raw === 'false' || raw === '0' || raw === 'uncheck' || raw === 'no');
+                      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                      if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+                        if (Boolean(el.checked) !== wantChecked) {
+                          if (typeof el.click === 'function') el.click();
+                          if (Boolean(el.checked) !== wantChecked) {
+                            const desc = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'checked');
+                            if (desc && desc.set) desc.set.call(el, wantChecked);
+                            else el.checked = wantChecked;
+                          }
+                        }
+                      } else if (el.getAttribute && (el.getAttribute('role') === 'checkbox' || el.getAttribute('role') === 'radio')) {
+                        const isChecked = el.getAttribute('aria-checked') === 'true';
+                        if (isChecked !== wantChecked) el.click();
+                      } else if (typeof el.click === 'function') {
+                        el.click();
+                      }
+                      el.dispatchEvent(new Event('input', { bubbles: true }));
+                      el.dispatchEvent(new Event('change', { bubbles: true }));
+                      el.dispatchEvent(new Event('blur', { bubbles: true }));
+                      return true;
+                    })();
+                """.trimIndent()
+                evalBoolJs(wv, script)
+            }
+
             "select_option" -> {
                 val nativeOrOpen = """
                     (function() {
-                      const el = document.querySelector('[data-jp-idx="${action.idx}"]');
+                      $FIND_BY_JP_IDX_JS
+                      const el = findByJpIdx(document, "${action.idx}");
                       if (!el) return 'miss';
+                      const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
                       const norm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
                       const target = norm($escapedVal);
                       el.scrollIntoView({ behavior: 'instant', block: 'center' });
@@ -505,7 +661,10 @@ class SmartApplyController {
                         const match = opts.find(o => norm(o.text) === target || norm(o.value) === target) ||
                                       opts.find(o => norm(o.text).includes(target) || norm(o.value).includes(target));
                         if (!match) return 'miss';
-                        el.value = match.value;
+                        const desc = Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype, 'value');
+                        if (desc && desc.set) desc.set.call(el, match.value);
+                        else el.value = match.value;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
                         el.dispatchEvent(new Event('change', { bubbles: true }));
                         el.dispatchEvent(new Event('blur', { bubbles: true }));
                         return 'done';
@@ -520,9 +679,22 @@ class SmartApplyController {
                     delay(350L)
                     val pickOptionJs = """
                         (function() {
+                          const collectOpts = (root, out) => {
+                            if (!root || !root.querySelectorAll) return;
+                            root.querySelectorAll('[role="option"], [role="listbox"] li, li[data-value]').forEach(o => out.push(o));
+                            root.querySelectorAll('*').forEach(node => {
+                              if (node.shadowRoot) collectOpts(node.shadowRoot, out);
+                            });
+                            root.querySelectorAll('iframe').forEach(fr => {
+                              try {
+                                if (fr.contentDocument) collectOpts(fr.contentDocument, out);
+                              } catch (_) {}
+                            });
+                          };
                           const norm = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
                           const target = norm($escapedVal);
-                          const opts = Array.from(document.querySelectorAll('[role="option"], [role="listbox"] li, li[data-value]'));
+                          const opts = [];
+                          collectOpts(document, opts);
                           const match = opts.find(o => norm(o.innerText || o.textContent) === target) ||
                                         opts.find(o => norm(o.innerText || o.textContent).includes(target));
                           if (!match) return false;
@@ -538,6 +710,22 @@ class SmartApplyController {
             else -> false
         }
     }
+
+    internal suspend fun evaluateJsRaw(script: String): String? {
+        val wv = webView ?: return null
+        return suspendCancellableCoroutine { cont ->
+            safeEvalJs(wv, script) { raw ->
+                val decoded = if (raw != null && raw.startsWith("\"")) {
+                    runCatching { JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault(raw)
+                } else {
+                    raw
+                }
+                if (cont.isActive) cont.resume(if (decoded == "null") null else decoded)
+            }
+        }
+    }
+
+    internal fun currentPageUrl(): String = runCatching { webView?.url.orEmpty() }.getOrDefault("")
 
     private suspend fun evalBoolJs(wv: WebView, script: String): Boolean =
         suspendCancellableCoroutine { cont ->
@@ -757,6 +945,212 @@ class SmartApplyController {
     }
 
     companion object {
+        private const val FIND_BY_JP_IDX_JS = """
+            const findByJpIdx = (root, targetIdx) => {
+              if (!root || !root.querySelector) return null;
+              const hit = root.querySelector('[data-jp-idx="' + targetIdx + '"]');
+              if (hit) return hit;
+              const all = root.querySelectorAll('*');
+              for (const node of all) {
+                if (node.shadowRoot) {
+                  const sHit = findByJpIdx(node.shadowRoot, targetIdx);
+                  if (sHit) return sHit;
+                }
+              }
+              const frames = root.querySelectorAll('iframe');
+              for (const fr of frames) {
+                try {
+                  if (fr.contentDocument) {
+                    const fHit = findByJpIdx(fr.contentDocument, targetIdx);
+                    if (fHit) return fHit;
+                  }
+                } catch (_) {}
+              }
+              return null;
+            };
+        """
+
+        internal val CAPTURE_COMPACT_DOM_JS = """
+            (function() {
+              const stripNoise = (s) => String(s || '')
+                .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+                .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+                .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+                .replace(/data:image\/[^"'\s)]+/gi, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+              const isVis = (el) => {
+                if (!el || el.hidden) return false;
+                if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+                const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                const st = win.getComputedStyle ? win.getComputedStyle(el) : null;
+                if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false;
+                const type = (el.type || '').toLowerCase();
+                if (type === 'file' || type === 'radio' || type === 'checkbox') return true;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+                return r.width > 0 && r.height > 0;
+              };
+              const collectRoots = (root, selector, out) => {
+                if (!root || !root.querySelectorAll) return;
+                root.querySelectorAll(selector).forEach(el => out.push(el));
+                root.querySelectorAll('*').forEach(node => {
+                  if (node.shadowRoot) collectRoots(node.shadowRoot, selector, out);
+                });
+                root.querySelectorAll('iframe').forEach(fr => {
+                  try {
+                    if (fr.contentDocument) collectRoots(fr.contentDocument, selector, out);
+                  } catch (_) {}
+                });
+              };
+              const old = [];
+              collectRoots(document, '[data-jp-idx]', old);
+              old.forEach(e => e.removeAttribute('data-jp-idx'));
+              const selector = 'button, a, input, textarea, select, [role="button"], [role="combobox"], [role="textbox"], [role="radio"], [role="checkbox"], [aria-haspopup="listbox"], [contenteditable="true"]';
+              const els = [];
+              collectRoots(document, selector, els);
+              const controls = [];
+              let id = 0;
+              for (const el of els) {
+                if (id >= 60) break;
+                if (el.disabled) continue;
+                const type = (el.type || '').toLowerCase();
+                if (type === 'hidden' || type === 'password') continue;
+                if (!isVis(el)) continue;
+                el.setAttribute('data-jp-idx', String(id));
+                const doc = el.ownerDocument || document;
+                let label = '';
+                if (el.id) {
+                  const lbl = doc.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
+                  if (lbl) label = lbl.innerText || lbl.textContent;
+                }
+                if (!label && el.closest) {
+                  const item = el.closest('label, [role="listitem"], [data-params], .fb-dash-form-element, .form-group, fieldset');
+                  if (item) {
+                    const h = item.querySelector('[role="heading"], legend, label, .fb-dash-form-element__label');
+                    if (h) label = h.innerText || h.textContent;
+                    else if (item.tagName === 'LABEL') label = item.innerText || item.textContent;
+                  }
+                }
+                if (!label && el.getAttribute) {
+                  label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || '';
+                }
+                if (!label) {
+                  label = el.innerText || el.value || '';
+                }
+                const entry = {
+                  id: id,
+                  tag: el.tagName.toLowerCase(),
+                  role: (el.getAttribute && el.getAttribute('role')) || '',
+                  label: stripNoise(label).slice(0, 52),
+                  type: type || ''
+                };
+                if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+                  const v = stripNoise(el.value || '').slice(0, 48);
+                  if (v) entry.val = v;
+                }
+                if (type === 'checkbox' || type === 'radio') {
+                  entry.chk = !!el.checked;
+                }
+                if (el.required || (el.getAttribute && el.getAttribute('aria-required') === 'true')) {
+                  entry.req = true;
+                }
+                if (el.tagName === 'SELECT') {
+                  const opts = Array.from(el.options || []).slice(0, 8).map(o => stripNoise(o.text || o.value || '').slice(0, 28)).filter(Boolean);
+                  if (opts.length) entry.opts = opts;
+                }
+                controls.push(entry);
+                id++;
+              }
+              const nextOrApplyPattern = /\b(easy apply|apply now|apply|next|next step|continue|review|save & continue|save and continue|proceed)\b/i;
+              const hasVisibleNextOrApply = controls.some(it =>
+                (it.tag === 'button' || it.tag === 'a' || it.role === 'button') &&
+                nextOrApplyPattern.test(it.label || '')
+              );
+              const validationErrors = [];
+              const seenErr = new Set();
+              const addErr = (raw) => {
+                if (validationErrors.length >= 6) return;
+                const clean = stripNoise(raw).slice(0, 110);
+                if (clean && !seenErr.has(clean)) {
+                  seenErr.add(clean);
+                  validationErrors.push(clean);
+                }
+              };
+              const errEls = [];
+              collectRoots(document, '[role="alert"], .error, .invalid-feedback, .artdeco-inline-feedback--error', errEls);
+              for (const errEl of errEls) {
+                if (validationErrors.length >= 6) break;
+                if (!isVis(errEl)) continue;
+                addErr(errEl.innerText || errEl.textContent);
+              }
+              const invalidEls = [];
+              collectRoots(document, '[aria-invalid="true"]', invalidEls);
+              for (const inv of invalidEls) {
+                if (validationErrors.length >= 6) break;
+                if (!isVis(inv)) continue;
+                const doc = inv.ownerDocument || document;
+                const msgId = (inv.getAttribute && (inv.getAttribute('aria-errormessage') || inv.getAttribute('aria-describedby'))) || '';
+                let foundMsg = '';
+                if (msgId) {
+                  for (const mid of msgId.split(/\s+/)) {
+                    const node = doc.getElementById(mid);
+                    if (node && isVis(node)) {
+                      const t = stripNoise(node.innerText || node.textContent);
+                      if (t) { foundMsg = t; break; }
+                    }
+                  }
+                }
+                if (foundMsg) addErr(foundMsg);
+                else addErr('Invalid field: ' + stripNoise((inv.getAttribute && (inv.getAttribute('aria-label') || inv.getAttribute('placeholder'))) || inv.name || 'Required'));
+              }
+              const authEls = [];
+              collectRoots(document, 'input[type="password"], input[autocomplete="one-time-code"], input[name*="otp" i], input[id*="otp" i], input[placeholder*="otp" i], input[placeholder*="verification code" i], input[aria-label*="one-time" i]', authEls);
+              const captchaEls = [];
+              collectRoots(document, 'iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], iframe[title*="recaptcha" i], iframe[title*="hcaptcha" i], iframe[title*="challenge" i], .g-recaptcha, .h-captcha, .cf-turnstile', captchaEls);
+              const hasLoginOrCaptcha = authEls.some(e => !e.disabled && isVis(e)) || captchaEls.some(e => {
+                if (!isVis(e)) return false;
+                const r = e.getBoundingClientRect ? e.getBoundingClientRect() : { width: 0, height: 0 };
+                return r.width >= 20 && r.height >= 20;
+              });
+              const finalSubmitPattern = /\b(submit application|submit|send application)\b/i;
+              const submitBtns = [];
+              collectRoots(document, 'button, input[type="submit"], [role="button"]', submitBtns);
+              const hasVisibleFinalSubmit = submitBtns.some(b => {
+                if (b.disabled || (b.getAttribute && b.getAttribute('aria-disabled') === 'true')) return false;
+                if (!isVis(b)) return false;
+                const r = b.getBoundingClientRect ? b.getBoundingClientRect() : { width: 0, height: 0 };
+                const txt = stripNoise(b.innerText || b.value || (b.getAttribute && b.getAttribute('aria-label')) || '');
+                return r.width >= 24 && r.height >= 20 && finalSubmitPattern.test(txt);
+              });
+              const cleanBody = stripNoise(document.body && document.body.innerText ? document.body.innerText : '').slice(0, 600);
+              const confirmed = /(thank you for applying|application submitted|application has been sent|application received|your application was sent|successfully applied)/i.test(cleanBody);
+              const pageHash = (location.href || '') + '|' + controls.length + '|' + cleanBody.slice(0, 80);
+              const payload = {
+                url: location.href || '',
+                pageHash: pageHash,
+                validationErrors: validationErrors,
+                hasLoginOrCaptcha: hasLoginOrCaptcha,
+                hasVisibleFinalSubmit: hasVisibleFinalSubmit,
+                hasVisibleNextOrApply: hasVisibleNextOrApply,
+                controls: controls
+              };
+              if (confirmed) payload.confirmed = true;
+              let serialized = JSON.stringify(payload);
+              const MAX_CHARS = 3850;
+              if (serialized.length > MAX_CHARS) {
+                for (const c of payload.controls) {
+                  if (c.opts && c.opts.length > 4) c.opts = c.opts.slice(0, 4);
+                }
+                serialized = JSON.stringify(payload);
+              }
+              while (serialized.length > MAX_CHARS && payload.controls.length > 0) {
+                payload.controls.pop();
+                serialized = JSON.stringify(payload);
+              }
+              return serialized;
+            })();
+        """.trimIndent()
+
         private val SCAN_FIELDS_JS = """
             (function() {
               const out = [];
@@ -1167,10 +1561,7 @@ fun SmartApplyWebView(
                                     runCatching { parentWebView.loadUrl(safeUrl) }
                                     val toDestroy = tempWebView
                                     tempWebView = null
-                                    runCatching {
-                                        toDestroy?.stopLoading()
-                                        toDestroy?.destroy()
-                                    }
+                                    disposeWebView(toDestroy)
                                 }
 
                                 val popup = WebView(parentWebView.context).apply {
@@ -1293,7 +1684,7 @@ fun SmartApplyWebView(
                 if (controller.webView === webView) {
                     controller.webView = null
                 }
-                runCatching { webView.destroy() }
+                disposeWebView(webView)
             }
         )
     }

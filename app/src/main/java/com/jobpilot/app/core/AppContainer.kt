@@ -2,6 +2,7 @@ package com.jobpilot.app.core
 
 import android.content.Context
 import com.jobpilot.app.automation.AiRouter
+import com.jobpilot.app.automation.AiTaskProfile
 import com.jobpilot.app.automation.AtsPdfBuilder
 import com.jobpilot.app.automation.GeminiClient
 import com.jobpilot.app.automation.GmailAuthManager
@@ -22,7 +23,10 @@ import com.jobpilot.app.data.security.SecureKeyVault
 import com.jobpilot.app.data.work.PreGenerationWorker
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.serialization.json.Json
+import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class AppContainer(context: Context) {
@@ -40,6 +44,18 @@ class AppContainer(context: Context) {
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+        .apply {
+            runCatching {
+                val cacheDir = File(appContext.cacheDir, "http_cache")
+                if (!cacheDir.exists()) {
+                    cacheDir.mkdirs()
+                }
+                Cache(cacheDir, HTTP_CACHE_SIZE_BYTES)
+            }.getOrNull()?.let { httpCache ->
+                cache(httpCache)
+            }
+        }
         .build()
 
     val database: JobPilotDatabase by lazy {
@@ -83,6 +99,13 @@ class AppContainer(context: Context) {
             }
             renderedJdFetcher = { url ->
                 portalCrawler.fetchRenderedJdText(url)
+            }
+            batchScoreLlm = { systemPrompt, userPrompt ->
+                if (keyVault.hasNvidiaKey() || keyVault.hasGeminiKey()) {
+                    aiRouter.generateJsonCompletion(systemPrompt, userPrompt, AiTaskProfile.STRUCTURED_FAST)
+                } else {
+                    Result.failure(IllegalStateException("No AI key configured"))
+                }
             }
         }
     }
@@ -187,5 +210,9 @@ class AppContainer(context: Context) {
             keyVault = keyVault,
             json = json
         )
+    }
+
+    companion object {
+        private const val HTTP_CACHE_SIZE_BYTES = 10L * 1024L * 1024L
     }
 }

@@ -2,6 +2,15 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.26.0] - 2026-12-30
+
+### Added
+- **AI Rate Limiter, Task Profiles & Batch Scoring:** Added thread-safe token-bucket `AiRateLimiter` (32 RPM default, coroutine `delay()`, `Retry-After` aware exponential backoff) and `AiTaskProfile` (`STRUCTURED_FAST` temp `0.0` / `768` tokens, `REASONING` temp `0.25` / `2048` tokens) wired into `AiRouter` and `NvidiaNimClient` with JSON auto-repair retry. Added `BatchJobScorer` (5–8 jobs/call + `url+SHA-256(jd)` LRU cache) wired directly into `JobPilotRepository.scanAllSources()` and `AppContainer`.
+- **Fakeable Boundary Interfaces (`Boundaries.kt`):** Added pure JVM `Clock`, `HttpFetcher`, `DomBridge`, `GmailClient`, `AiClient`, and `BoundaryResult` contracts wired into `SmartApplyAgent` and `GmailReplyTracker` for fast sub-second JVM testing.
+- **Code-Mode Compact DOM & Batched Smart Apply:** Added `CAPTURE_COMPACT_DOM_JS` / `captureCompactDomMap()` (stripped compact JSON under ~4,000 chars), `executeBatchedPlan(...)`, and crisp `BatchExecutionDiff` summaries inside `SmartApplyWebView` & `SmartApplyAgent` (routed through `AiTaskProfile.STRUCTURED_FAST`).
+- **Gmail Reply Classification & Follow-Up Tracking:** Added pure JVM `classifyInboundMessage` (self-sent ignore, `BOUNCED`, `AUTO_REPLY`, `REPLIED_IN_SPAM`, `REPLIED`) and day-5 `isFollowUpDue` pass wired into `GmailReplyTracker` with battery-not-low + exponential backoff scheduling.
+- **Storage Pruning, HTTP Caching & Chromium Teardown:** Added `10 MB` disk `Cache` + `ConnectionPool(5, 5m)` to `AppContainer.httpClient`, `StoragePruner.pruneOrphanedPdfs(...)` (>30d unreferenced PDFs) and battery-not-low/backoff scheduling in `JobScanWorker`, and full Chromium teardown (`stopLoading`, `loadUrl("about:blank")`, `clearHistory`, `removeAllViews`, `destroy`) across `SmartApplyWebView`, `PlatformInboxChecker`, `PortalCrawler`, and `PortalLoginSheet`.
+
 ## [0.25.0] - 2026-12-30
 
 ### Added

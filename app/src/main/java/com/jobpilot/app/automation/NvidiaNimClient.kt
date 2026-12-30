@@ -1,6 +1,7 @@
 package com.jobpilot.app.automation
 
 import android.content.Context
+import com.jobpilot.app.automation.ai.AiRateLimiter
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.model.AiProviderType
 import com.jobpilot.app.data.model.GeminiEvaluationResult
@@ -34,7 +35,8 @@ class NvidiaNimClient(
     private val context: Context,
     private val httpClient: OkHttpClient,
     private val json: Json,
-    private val keyVault: SecureKeyVault
+    private val keyVault: SecureKeyVault,
+    private val rateLimiter: AiRateLimiter = AiRateLimiter.shared
 ) : AiProvider {
 
     override val type: AiProviderType = AiProviderType.NVIDIA_NIM
@@ -79,6 +81,7 @@ class NvidiaNimClient(
 
     override suspend fun fetchAvailableModels(): Result<List<AiModelInfo>> = withContext(Dispatchers.IO) {
         val apiKey = requireApiKey().getOrElse { return@withContext Result.failure(it) }
+        rateLimiter.acquireIfNeeded()
         val request = Request.Builder()
             .url("$BASE_URL/models")
             .addHeader("Authorization", "Bearer $apiKey")
@@ -268,28 +271,64 @@ class NvidiaNimClient(
         systemPrompt: String,
         userPrompt: String,
         temperature: Double
+    ): Result<String> = generateJsonCompletion(
+        systemPrompt = systemPrompt,
+        userPrompt = userPrompt,
+        temperature = temperature,
+        maxTokens = null
+    )
+
+    /**
+     * Generates a JSON completion with an optional per-call [maxTokens] override.
+     */
+    suspend fun generateJsonCompletion(
+        systemPrompt: String,
+        userPrompt: String,
+        temperature: Double,
+        maxTokens: Int?
     ): Result<String> = withContext(Dispatchers.IO) {
         executeChatCompletion(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
             jsonMode = true,
-            temperature = temperature
+            temperature = temperature,
+            maxTokens = maxTokens
         )
     }
+
+    /**
+     * Generates a JSON completion using a task-scoped [AiTaskProfile].
+     */
+    suspend fun generateJsonCompletion(
+        systemPrompt: String,
+        userPrompt: String,
+        profile: AiTaskProfile
+    ): Result<String> = generateJsonCompletion(
+        systemPrompt = systemPrompt,
+        userPrompt = userPrompt,
+        temperature = profile.temperature,
+        maxTokens = profile.maxTokens
+    )
 
     private suspend fun executeChatCompletion(
         systemPrompt: String,
         userPrompt: String,
         jsonMode: Boolean,
-        temperature: Double
+        temperature: Double,
+        maxTokens: Int? = null
     ): Result<String> {
         val apiKey = requireApiKey().getOrElse { return Result.failure(it) }
         val model = activeModel.ifBlank { DEFAULT_MODEL }
+        val resolvedMaxTokens = (maxTokens ?: DEFAULT_MAX_TOKENS).coerceIn(MIN_MAX_TOKENS, MAX_MAX_TOKENS)
 
         var useJsonObjectFormat = jsonMode
         var lastError: Throwable? = null
 
         for (attempt in 0..2) {
+            if (attempt == 0) {
+                rateLimiter.acquireIfNeeded()
+            }
+
             val bodyJson = buildJsonObject {
                 put("model", model)
                 put("messages", buildJsonArray {
@@ -303,7 +342,7 @@ class NvidiaNimClient(
                     })
                 })
                 put("temperature", temperature)
-                put("max_tokens", 4096)
+                put("max_tokens", resolvedMaxTokens)
                 if (useJsonObjectFormat) {
                     put("response_format", buildJsonObject {
                         put("type", "json_object")
@@ -333,7 +372,8 @@ class NvidiaNimClient(
                         }
                         if (response.code in RETRYABLE_HTTP_CODES && attempt < 2) {
                             lastError = IOException("NVIDIA NIM HTTP ${response.code}: $apiMessage")
-                            delay(if (attempt == 0) 900L else 1800L)
+                            val retryAfterHeader = if (response.code == 429) response.header("Retry-After") else null
+                            delay(rateLimiter.computeBackoffMs(attempt, retryAfterHeader))
                             continue
                         }
                         val friendly = when (response.code) {
@@ -360,7 +400,7 @@ class NvidiaNimClient(
             } catch (e: SocketTimeoutException) {
                 lastError = IOException("NVIDIA NIM timed out on $model.", e)
                 if (attempt < 2) {
-                    delay(if (attempt == 0) 900L else 1800L)
+                    delay(rateLimiter.computeBackoffMs(attempt))
                     continue
                 }
             } catch (e: IOException) {
@@ -414,6 +454,9 @@ class NvidiaNimClient(
         private const val MAX_JD_CHARS = 12_000
         private const val MAX_BENCHMARK_CHARS = 5_000
         private const val MAX_RESUME_CHARS = 16_000
+        private const val DEFAULT_MAX_TOKENS = 4096
+        private const val MIN_MAX_TOKENS = 64
+        private const val MAX_MAX_TOKENS = 8192
         private val RETRYABLE_HTTP_CODES = setOf(429, 500, 502, 503, 504)
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 

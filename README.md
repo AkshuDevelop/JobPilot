@@ -8,10 +8,12 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.3.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
 [![minSdk](https://img.shields.io/badge/Android-API_26%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
-[![Release](https://img.shields.io/badge/Release-v0.20.0-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/AkshuDevelop/JobPilot/releases/tag/v0.20.0)
+[![Release](https://img.shields.io/badge/Release-v0.26.0-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/AkshuDevelop/JobPilot/releases/tag/v0.26.0)
 [![License](https://img.shields.io/badge/License-Open_Source-181817?style=for-the-badge)](LICENSE)
 
-[**Download JobPilot v0.20.0 APK**](https://github.com/AkshuDevelop/JobPilot/releases/latest) · [Changelog](CHANGELOG.md) · [Report Issue](https://github.com/AkshuDevelop/JobPilot/issues)
+[**Download JobPilot v0.26.0 APK**](https://github.com/AkshuDevelop/JobPilot/releases/latest) · [Changelog](CHANGELOG.md) · [Report Issue](https://github.com/AkshuDevelop/JobPilot/issues)
+
+> **v0.26.0 Highlights:** Token-bucket `AiRateLimiter` (32 RPM, `Retry-After` backoff), `BatchJobScorer` with `url+jdHash` LRU cache, Code-Mode compact DOM (<4K chars) + batched Smart Apply via `STRUCTURED_FAST`, Gmail `BOUNCED`/`AUTO_REPLY`/`REPLIED_IN_SPAM`/`FOLLOW_UP_DUE` classifier, pure JVM `Boundaries.kt` interfaces, 10 MB HTTP cache, orphaned PDF pruning, and full Chromium WebView teardown.
 
 </div>
 
