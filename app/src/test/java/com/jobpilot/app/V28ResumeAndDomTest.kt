@@ -64,4 +64,19 @@ class V28ResumeAndDomTest {
         assertTrue(js.contains("isFormCtrl"))
         assertFalse(js.contains("st.opacity === '0')) return false;"))
     }
+
+    @Test
+    fun normalizeCidShiftedText_repairsRealPhoneShiftedResumeText() {
+        val shiftedSample = " \$ . 6 + \$ 7   . 8 0 \$ 5\n" +
+            " 6 8 0 0 \$ 5 <  % & \$   V W X G H Q W   E X L O G L Q J   I X O O   V W D F N\n" +
+            " ( ' 8 & \$ 7 , 2 1  9 L Y H N D Q D Q G D   , Q V W L W X W H\n" +
+            " 3 5 2 - ( & 7 6  - R E 3 L O R W       \$ ,   - R E   6 H D U F K\n" +
+            " _   . R W O L Q     - H W S D F N   & R P S R V H"
+        val decoded = ResumeParser.normalizeCidShiftedText(shiftedSample)
+        assertTrue("Expected AKSHAT KUMAR in: $decoded", decoded.contains("AKSHAT", ignoreCase = true))
+        assertTrue("Expected SUMMARY in: $decoded", decoded.contains("SUMMARY", ignoreCase = true))
+        assertTrue("Expected EDUCATION in: $decoded", decoded.contains("EDUCATION", ignoreCase = true))
+        assertTrue("Expected PROJECTS in: $decoded", decoded.contains("PROJECTS", ignoreCase = true))
+        assertTrue("Expected JobPilot in: $decoded", decoded.contains("JobPilot", ignoreCase = true))
+    }
 }

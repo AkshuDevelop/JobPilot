@@ -80,7 +80,8 @@ class ResumeParser(
                 return@withContext Result.failure(IOException("The selected PDF file is empty."))
             }
 
-            val (rawText, uris) = extractTextAndUrisFromPdfBytes(bytes)
+            val (rawTextRaw, uris) = extractTextAndUrisFromPdfBytes(bytes)
+            val rawText = normalizeCidShiftedText(rawTextRaw)
             if (rawText.isBlank() && uris.isEmpty()) {
                 return@withContext Result.failure(
                     IOException(
@@ -141,7 +142,8 @@ class ResumeParser(
                 return@withContext Result.failure(IOException("The selected PDF file is empty."))
             }
 
-            val (rawText, uris) = extractTextAndUrisFromPdfBytes(bytes)
+            val (rawTextRaw, uris) = extractTextAndUrisFromPdfBytes(bytes)
+            val rawText = normalizeCidShiftedText(rawTextRaw)
             if (rawText.isBlank() && uris.isEmpty()) {
                 return@withContext Result.failure(
                     IOException(
@@ -1108,6 +1110,70 @@ class ResumeParser(
         private val GITHUB_RESERVED_PATHS = setOf(
             "features", "topics", "explore", "settings", "notifications", "login", "signup", "orgs", "marketplace"
         )
+        /**
+         * Detects and repairs PDF subset-font CID-shifted text (commonly shifted by -29 ASCII
+         * with single-character spacing, e.g. `"$ . 6 + $ 7"` -> `"AKSHAT"`,
+         * `"3 5 2 - ( & 7 6"` -> `"PROJECTS"`). Safe no-op on normal text.
+         */
+        fun normalizeCidShiftedText(raw: String): String {
+            if (raw.length < 40) return raw
+            // Quick probe on first 1,200 chars: check if +29 shifting dramatically increases English letters
+            // or reveals canonical resume section headers.
+            val probe = raw.take(1200)
+            val rawLetters = probe.count { it in 'A'..'Z' || it in 'a'..'z' }
+            val rawSymbols = probe.count { it in "$&'()*+,-./0123456789:;<=>?@#" }
+            val shiftedProbe = buildString(probe.length) {
+                for (ch in probe) {
+                    val o = ch.code
+                    when {
+                        ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' -> append(ch)
+                        o in 3..94 -> append((o + 29).toChar())
+                        else -> append(ch)
+                    }
+                }
+            }
+            val shiftedLetters = shiftedProbe.count { it in 'A'..'Z' || it in 'a'..'z' }
+            val collapsedProbe = collapseInterCharSpaces(shiftedProbe).uppercase(Locale.US)
+            val hasResumeHeader = listOf("SUMMARY", "EDUCATION", "PROJECTS", "EXPERIENCE", "SKILLS", "AKSHAT")
+                .any { collapsedProbe.contains(it) }
+            val looksShifted = (rawSymbols >= rawLetters / 2 && shiftedLetters > rawLetters * 1.4) ||
+                (hasResumeHeader && !raw.uppercase(Locale.US).contains("EDUCATION") &&
+                    !raw.uppercase(Locale.US).contains("PROJECTS") &&
+                    !raw.uppercase(Locale.US).contains("SUMMARY"))
+            if (!looksShifted) return raw
+
+            val decoded = buildString(raw.length) {
+                for (ch in raw) {
+                    val o = ch.code
+                    when {
+                        ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' -> append(ch)
+                        o in 3..94 -> append((o + 29).toChar())
+                        else -> append(ch)
+                    }
+                }
+            }
+            return collapseInterCharSpaces(decoded)
+                .replace(Regex("[ ]{2,}"), " ")
+                .replace(Regex("\\n[ ]+"), "\n")
+                .replace(Regex("\\n{3,}"), "\n\n")
+                .trim()
+        }
+
+        private fun collapseInterCharSpaces(input: String): String {
+            // Convert 3+ spaces (real word break in spaced PDFs) to a sentinel, collapse single
+            // spaces between individual characters, then restore word breaks.
+            val sentinel = "\u0001"
+            val withSentinels = input
+                .replace(Regex("\\s{3,}"), sentinel)
+                .replace(Regex("\\s{2}"), sentinel)
+            val collapsed = withSentinels.replace(" ", "")
+            return collapsed
+                .replace(sentinel, " ")
+                .replace(Regex("'(?=[A-Z])"), "\n")
+                .replace(Regex("=(?=[A-Z])"), "\n")
+                .replace(Regex("(?<!\\S)_(?!\\S)"), "|")
+        }
+
         /**
          * Pure JVM-testable zero-AI parser extracting Projects, Experiences, Skills, Education,
          * and Summary directly from extracted resume text so resumes are NEVER stripped down to

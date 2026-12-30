@@ -80,13 +80,16 @@ class TailoringPipeline(
             )
         }
 
-        // Re-hydrate missing projects/skills/experiences from rawText so existing DB resumes
+        // Automatically repair any CID-shifted (-29) rawText stored in Room DB from earlier uploads!
+        val cleanRawText = ResumeParser.normalizeCidShiftedText(profileEntity.rawText)
+
+        // Re-hydrate missing projects/skills/experiences from cleanRawText so existing DB resumes
         // uploaded during onboarding (or before NVIDIA wiring) NEVER render a blank PDF.
         val hydratedResume = if (
             (baseResume.projects.isEmpty() || baseResume.skills.isEmpty()) &&
-            profileEntity.rawText.isNotBlank()
+            cleanRawText.isNotBlank()
         ) {
-            val localSections = ResumeParser.parseStructuredSectionsLocally(profileEntity.rawText)
+            val localSections = ResumeParser.parseStructuredSectionsLocally(cleanRawText)
             baseResume.copy(
                 summary = baseResume.summary.ifBlank { localSections.summary },
                 education = baseResume.education.ifEmpty { localSections.education },
@@ -121,7 +124,7 @@ class TailoringPipeline(
                     email = realEmail
                 ),
                 benchmarkContext = benchmark.contextText,
-                masterResumeRawText = profileEntity.rawText
+                masterResumeRawText = cleanRawText
             )
         } ?: Result.failure(
             java.util.concurrent.TimeoutException(

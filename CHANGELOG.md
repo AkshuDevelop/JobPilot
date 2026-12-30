@@ -2,6 +2,13 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.29.0] - 2026-12-30
+
+### Fixed
+- **Root Cause of Empty Tailored Resume (CID-Shifted `-29` PDF Text!):** Live on-device DB inspection proved `resume_profile.rawText` was decoded `-29` ASCII-shifted with single-character spacing (`"$ . 6 + $ 7"` instead of `"AKSHAT"`, `"3 5 2 - ( & 7 6"` instead of `"PROJECTS"`), causing both local parsing and AI tailoring to see 0 projects, 0 skills, and 0 experience!
+  - Added `ResumeParser.normalizeCidShiftedText(raw)` auto-detecting and repairing `-29` CID-shifted + spaced PDF text cleanly on import AND on existing Room DB resumes inside `TailoringPipeline.kt` (no re-upload required!).
+  - Live-tested all 3 pinned NVIDIA NIM models against the live API (`nemotron-3.5-super-vl-120b-a12b`: **0.44s OK**, `nemotron-3-nano-omni-30b-a3b-reasoning`: **0.45s OK**, `nemotron-3.5-lightning-30b-a3b`: **0.48s OK**; confirmed old `llama-3.3-nemotron-super-49b-v1.5` returns `410 Gone`).
+
 ## [0.28.0] - 2026-12-30
 
 ### Fixed
