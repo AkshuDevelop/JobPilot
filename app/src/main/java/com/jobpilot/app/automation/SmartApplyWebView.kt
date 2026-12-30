@@ -1057,11 +1057,16 @@ class SmartApplyController {
               const isVis = (el) => {
                 if (!el || el.hidden) return false;
                 if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+                const tag = (el.tagName || '').toLowerCase();
+                const type = (el.type || '').toLowerCase();
+                if (type === 'hidden' || type === 'password') return false;
                 const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
                 const st = win.getComputedStyle ? win.getComputedStyle(el) : null;
-                if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false;
-                const type = (el.type || '').toLowerCase();
+                if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+                // Allow custom-styled inputs/radios/checkboxes/files/selects even with opacity:0 overlay.
+                const isFormCtrl = tag === 'input' || tag === 'textarea' || tag === 'select' || el.getAttribute('contenteditable') === 'true';
                 if (type === 'file' || type === 'radio' || type === 'checkbox') return true;
+                if (st && st.opacity === '0' && !isFormCtrl) return false;
                 const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
                 return r.width > 0 && r.height > 0;
               };
@@ -1080,13 +1085,22 @@ class SmartApplyController {
               const old = [];
               collectRoots(document, '[data-jp-idx]', old);
               old.forEach(e => e.removeAttribute('data-jp-idx'));
-              const selector = 'button, a, input, textarea, select, [role="button"], [role="combobox"], [role="textbox"], [role="radio"], [role="checkbox"], [aria-haspopup="listbox"], [contenteditable="true"]';
+              // Prioritize active modal/form controls FIRST so header/footer nav links NEVER crowd out fields!
+              const primaryRoot = document.querySelector('[role="dialog"], .artdeco-modal, .jobs-easy-apply-modal, [aria-modal="true"], form') || document;
+              const fieldSel = 'input, textarea, select, [role="textbox"], [role="combobox"], [role="radio"], [role="checkbox"], [aria-haspopup="listbox"], [contenteditable="true"]';
+              const btnSel = 'button, [role="button"], a';
+              const seenEls = new Set();
               const els = [];
-              collectRoots(document, selector, els);
+              const addUnique = (arr) => { for (const x of arr) { if (!seenEls.has(x)) { seenEls.add(x); els.push(x); } } };
+              const f1 = []; collectRoots(primaryRoot, fieldSel, f1); addUnique(f1);
+              const f2 = []; collectRoots(document, fieldSel, f2); addUnique(f2);
+              const b1 = []; collectRoots(primaryRoot, btnSel, b1); addUnique(b1);
+              const b2 = []; collectRoots(document, 'button, [role="button"]', b2); addUnique(b2);
+              const b3 = []; collectRoots(document, 'a', b3); addUnique(b3);
               const controls = [];
               let id = 0;
               for (const el of els) {
-                if (id >= 60) break;
+                if (id >= 90) break;
                 if (el.disabled) continue;
                 const type = (el.type || '').toLowerCase();
                 if (type === 'hidden' || type === 'password') continue;

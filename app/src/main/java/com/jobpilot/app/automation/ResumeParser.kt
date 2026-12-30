@@ -34,6 +34,9 @@ class ResumeParser(
     private val geminiClient: GeminiClient,
     private val json: Json
 ) {
+    /** Optional router (NVIDIA NIM / Gemini) wired by AppContainer so resume import uses active provider. */
+    @Volatile
+    var aiProviderOverride: AiProvider? = null
 
     suspend fun extractTextFromPdfUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         try {
@@ -87,14 +90,15 @@ class ResumeParser(
             }
 
             val profile = parseProfileFieldsLocally(rawText, uris)
-            val data = ResumeProfileData(
-                fullName = profile.fullName,
-                email = profile.email,
-                phone = profile.phone,
-                location = profile.currentLocation,
-                linkedIn = profile.linkedInUrl,
-                github = profile.githubUrl,
-                portfolio = profile.portfolioUrl
+            val structured = parseStructuredSectionsLocally(rawText, uris)
+            val data = structured.copy(
+                fullName = profile.fullName.ifBlank { structured.fullName },
+                email = profile.email.ifBlank { structured.email },
+                phone = profile.phone.ifBlank { structured.phone },
+                location = profile.currentLocation.ifBlank { structured.location },
+                linkedIn = profile.linkedInUrl.ifBlank { structured.linkedIn },
+                github = profile.githubUrl.ifBlank { structured.github },
+                portfolio = profile.portfolioUrl.ifBlank { structured.portfolio }
             )
             val entity = ResumeProfileEntity(
                 id = 1,
@@ -147,7 +151,9 @@ class ResumeParser(
             }
 
             val localProfile = parseProfileFieldsLocally(rawText, uris)
-            val aiData = geminiClient.parseMasterResumeText(rawText).getOrNull()
+            val localStructured = parseStructuredSectionsLocally(rawText, uris)
+            val activeAi = aiProviderOverride ?: geminiClient
+            val aiData = activeAi.parseMasterResumeText(rawText).getOrNull()
 
             // Always prefer verified local /URI annotation & regex fields over AI guesses
             val finalName = localProfile.fullName.ifBlank { aiData?.fullName.orEmpty().trim() }
@@ -170,14 +176,20 @@ class ResumeParser(
             }
             val finalLocation = aiData?.location?.trim().orEmpty().ifBlank { localProfile.currentLocation }
 
-            val mergedData = (aiData ?: ResumeProfileData()).copy(
+            val mergedData = (aiData ?: localStructured).copy(
                 fullName = finalName,
                 email = finalEmail,
                 phone = finalPhone,
                 location = finalLocation,
                 linkedIn = finalLinkedIn,
                 github = finalGithub,
-                portfolio = finalPortfolio
+                portfolio = finalPortfolio,
+                summary = aiData?.summary?.takeIf { it.isNotBlank() } ?: localStructured.summary,
+                education = aiData?.education?.takeIf { it.isNotEmpty() } ?: localStructured.education,
+                experiences = aiData?.experiences?.takeIf { it.isNotEmpty() } ?: localStructured.experiences,
+                projects = aiData?.projects?.takeIf { it.isNotEmpty() } ?: localStructured.projects,
+                skills = aiData?.skills?.takeIf { it.isNotEmpty() } ?: localStructured.skills,
+                certifications = aiData?.certifications?.takeIf { it.isNotEmpty() } ?: localStructured.certifications
             )
 
             val entity = ResumeProfileEntity(
@@ -1096,6 +1108,167 @@ class ResumeParser(
         private val GITHUB_RESERVED_PATHS = setOf(
             "features", "topics", "explore", "settings", "notifications", "login", "signup", "orgs", "marketplace"
         )
+        /**
+         * Pure JVM-testable zero-AI parser extracting Projects, Experiences, Skills, Education,
+         * and Summary directly from extracted resume text so resumes are NEVER stripped down to
+         * just name/phone/education when AI is missing, slow, or skipped during onboarding.
+         */
+        fun parseStructuredSectionsLocally(
+            rawText: String,
+            uris: List<String> = emptyList()
+        ): ResumeProfileData {
+            if (rawText.isBlank()) return ResumeProfileData()
+            val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
+            val sections = linkedMapOf<String, MutableList<String>>()
+            var currentSection = "header"
+            sections[currentSection] = mutableListOf()
+
+            val headerMatchers = listOf(
+                "projects" to Regex("^(?:selected\\s+|key\\s+|personal\\s+|academic\\s+)?projects?\\b[:\\s-]*$", RegexOption.IGNORE_CASE),
+                "experience" to Regex("^(?:work\\s+|professional\\s+|relevant\\s+)?experience\\b[:\\s-]*$", RegexOption.IGNORE_CASE),
+                "skills" to Regex("^(?:technical\\s+|core\\s+|key\\s+)?skills?(?:\\s*&\\s*tools)?\\b[:\\s-]*$", RegexOption.IGNORE_CASE),
+                "education" to Regex("^education\\b[:\\s-]*$", RegexOption.IGNORE_CASE),
+                "summary" to Regex("^(?:professional\\s+)?(?:summary|profile|objective|about)\\b[:\\s-]*$", RegexOption.IGNORE_CASE),
+                "certifications" to Regex("^(?:certifications?|achievements?|awards?)\\b[:\\s-]*$", RegexOption.IGNORE_CASE)
+            )
+
+            for (line in lines) {
+                val matched = headerMatchers.firstOrNull { (_, rx) ->
+                    line.length <= 36 && rx.matches(line)
+                }?.first
+                if (matched != null) {
+                    currentSection = matched
+                    sections.getOrPut(currentSection) { mutableListOf() }
+                } else {
+                    sections.getOrPut(currentSection) { mutableListOf() }.add(line)
+                }
+            }
+
+            // Parse Skills lines ("Category: Kotlin, Python, SQL" or raw comma lists)
+            val parsedSkills = sections["skills"].orEmpty().mapNotNull { line ->
+                val clean = line.removePrefix("•").removePrefix("-").removePrefix("*").trim()
+                if (clean.length < 2) return@mapNotNull null
+                if (':' in clean && clean.substringBefore(':').length in 2..28) {
+                    com.jobpilot.app.data.model.SkillCategoryLine(
+                        category = clean.substringBefore(':').trim(),
+                        skills = clean.substringAfter(':').trim()
+                    )
+                } else {
+                    com.jobpilot.app.data.model.SkillCategoryLine(
+                        category = "Technical Skills",
+                        skills = clean
+                    )
+                }
+            }.filter { it.skills.isNotBlank() }
+
+            // Parse Projects (title | tech stack, followed by bullets)
+            val parsedProjects = mutableListOf<com.jobpilot.app.data.model.ProjectEntry>()
+            val projLines = sections["projects"].orEmpty()
+            var curProjTitle = ""
+            var curProjStack = ""
+            val curProjBullets = mutableListOf<String>()
+            fun flushProject() {
+                if (curProjTitle.isNotBlank()) {
+                    val matchedLink = uris.firstOrNull { u ->
+                        val slug = curProjTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+                        slug.length >= 4 && u.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").contains(slug)
+                    }.orEmpty()
+                    parsedProjects += com.jobpilot.app.data.model.ProjectEntry(
+                        title = curProjTitle.take(80),
+                        techStack = curProjStack.take(120),
+                        link = matchedLink,
+                        bullets = curProjBullets.toList()
+                    )
+                }
+                curProjTitle = ""
+                curProjStack = ""
+                curProjBullets.clear()
+            }
+            for (line in projLines) {
+                val isBullet = line.startsWith("•") || line.startsWith("-") || line.startsWith("*") || line.startsWith("▪")
+                if (isBullet) {
+                    val b = line.removePrefix("•").removePrefix("-").removePrefix("*").removePrefix("▪").trim()
+                    if (b.isNotBlank()) {
+                        if (curProjTitle.isBlank()) curProjTitle = b.take(60)
+                        curProjBullets += b
+                    }
+                } else {
+                    // Looks like a project header line
+                    flushProject()
+                    if ('|' in line) {
+                        curProjTitle = line.substringBefore('|').trim()
+                        curProjStack = line.substringAfter('|').trim()
+                    } else if (" — " in line || " - " in line) {
+                        val parts = line.split(Regex("\\s+[—–-]\\s+"), limit = 2)
+                        curProjTitle = parts[0].trim()
+                        curProjStack = parts.getOrNull(1)?.trim().orEmpty()
+                    } else {
+                        curProjTitle = line.trim()
+                    }
+                }
+            }
+            flushProject()
+
+            // Parse Experience blocks (header line + bullets)
+            val parsedExperiences = mutableListOf<com.jobpilot.app.data.model.ExperienceEntry>()
+            val expLines = sections["experience"].orEmpty()
+            var curRole = ""
+            var curCompany = ""
+            var curDates = ""
+            val curExpBullets = mutableListOf<String>()
+            fun flushExp() {
+                if (curRole.isNotBlank() || curCompany.isNotBlank()) {
+                    parsedExperiences += com.jobpilot.app.data.model.ExperienceEntry(
+                        role = curRole.take(80),
+                        company = curCompany.take(80),
+                        dateRange = curDates.take(40),
+                        bullets = curExpBullets.toList()
+                    )
+                }
+                curRole = ""
+                curCompany = ""
+                curDates = ""
+                curExpBullets.clear()
+            }
+            for (line in expLines) {
+                val isBullet = line.startsWith("•") || line.startsWith("-") || line.startsWith("*") || line.startsWith("▪")
+                if (isBullet) {
+                    val b = line.removePrefix("•").removePrefix("-").removePrefix("*").removePrefix("▪").trim()
+                    if (b.isNotBlank()) curExpBullets += b
+                } else {
+                    flushExp()
+                    val parts = line.split('|').map { it.trim() }.filter { it.isNotBlank() }
+                    curRole = parts.getOrNull(0).orEmpty()
+                    curCompany = parts.getOrNull(1).orEmpty()
+                    curDates = parts.getOrNull(2).orEmpty()
+                }
+            }
+            flushExp()
+
+            // Parse Education lines
+            val eduLines = sections["education"].orEmpty()
+            val parsedEducation = if (eduLines.isNotEmpty()) {
+                listOf(
+                    com.jobpilot.app.data.model.EducationEntry(
+                        institution = eduLines.firstOrNull().orEmpty(),
+                        degree = eduLines.getOrNull(1).orEmpty(),
+                        dateRange = Regex("20[1-3]\\d(?:\\s*[-–—]\\s*(?:20[1-3]\\d|Present))?")
+                            .find(eduLines.joinToString(" "))?.value.orEmpty(),
+                        gpa = Regex("(?:CGPA|GPA)[:\\s]*([0-9]+(?:\\.[0-9]+)?(?:/[0-9]+)?)", RegexOption.IGNORE_CASE)
+                            .find(eduLines.joinToString(" "))?.groupValues?.get(1).orEmpty()
+                    )
+                )
+            } else emptyList()
+
+            return ResumeProfileData(
+                summary = sections["summary"].orEmpty().joinToString(" ").take(400),
+                education = parsedEducation,
+                experiences = parsedExperiences,
+                projects = parsedProjects,
+                skills = parsedSkills
+            )
+        }
+
         private val SECTION_HEADER_STOP_WORDS = setOf(
             "education", "experience", "projects", "skills", "summary", "certifications",
             "achievements", "publications", "profile", "contact", "objective", "technical skills"

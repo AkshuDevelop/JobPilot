@@ -141,7 +141,9 @@ class AppContainer(context: Context) {
             context = appContext,
             geminiClient = geminiClient,
             json = json
-        )
+        ).apply {
+            aiProviderOverride = aiRouter
+        }
     }
 
     val keywordBenchmarker: KeywordBenchmarker by lazy {

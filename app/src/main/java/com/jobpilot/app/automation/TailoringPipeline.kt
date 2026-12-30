@@ -80,8 +80,26 @@ class TailoringPipeline(
             )
         }
 
-        // Merge real ApplicantProfile fields (name, email, phone, location, links, college, CGPA) before Gemini
-        val masterResume = mergeApplicantProfile(baseResume, applicantProfile)
+        // Re-hydrate missing projects/skills/experiences from rawText so existing DB resumes
+        // uploaded during onboarding (or before NVIDIA wiring) NEVER render a blank PDF.
+        val hydratedResume = if (
+            (baseResume.projects.isEmpty() || baseResume.skills.isEmpty()) &&
+            profileEntity.rawText.isNotBlank()
+        ) {
+            val localSections = ResumeParser.parseStructuredSectionsLocally(profileEntity.rawText)
+            baseResume.copy(
+                summary = baseResume.summary.ifBlank { localSections.summary },
+                education = baseResume.education.ifEmpty { localSections.education },
+                experiences = baseResume.experiences.ifEmpty { localSections.experiences },
+                projects = baseResume.projects.ifEmpty { localSections.projects },
+                skills = baseResume.skills.ifEmpty { localSections.skills }
+            )
+        } else {
+            baseResume
+        }
+
+        // Merge real ApplicantProfile fields (name, email, phone, location, links, college, CGPA) before AI
+        val masterResume = mergeApplicantProfile(hydratedResume, applicantProfile)
 
         val realName = EmailDraftBuilder.resolveRealName(
             resume = masterResume,
@@ -154,13 +172,43 @@ class TailoringPipeline(
             profile = applicantProfile,
             rawText = profileEntity.rawText
         )
-        val (safeTailoredResume, lockAuditLog) = ResumeEntityLock.verifyAndLockTailoredResume(
+        val (lockedResumeRaw, lockAuditLog) = ResumeEntityLock.verifyAndLockTailoredResume(
             tailored = eval.tailoredResume.copy(
                 fullName = if (realName != "Candidate") realName else eval.tailoredResume.fullName,
                 email = realEmail.ifBlank { eval.tailoredResume.email },
                 education = safeEducation
             ),
             lock = entityLock
+        )
+
+        // ZERO-PROJECT-DELETION SAFETY NET: never let an LLM strip all projects or skills.
+        val safeTailoredResume = lockedResumeRaw.copy(
+            projects = lockedResumeRaw.projects.ifEmpty {
+                masterResume.projects.map { p ->
+                    com.jobpilot.app.data.model.TailoredProject(
+                        title = p.title,
+                        techStack = p.techStack,
+                        link = p.link,
+                        bullets = p.bullets
+                    )
+                }
+            },
+            experiences = lockedResumeRaw.experiences.ifEmpty {
+                masterResume.experiences.map { e ->
+                    com.jobpilot.app.data.model.TailoredExperience(
+                        role = e.role,
+                        company = e.company,
+                        location = e.location,
+                        dateRange = e.dateRange,
+                        bullets = e.bullets
+                    )
+                }
+            },
+            skillLines = lockedResumeRaw.skillLines.ifEmpty {
+                masterResume.skills.map { s ->
+                    com.jobpilot.app.data.model.SkillCategoryLine(s.category, s.skills)
+                }
+            }
         )
 
         // Guard against producing a blank PDF (header+education only) when rawText has real content

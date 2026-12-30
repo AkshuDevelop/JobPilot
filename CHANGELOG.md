@@ -2,6 +2,16 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.28.0] - 2026-12-30
+
+### Fixed
+- **Empty Tailored Resume Root Cause (Projects/Experience/Skills Deleted):**
+  - Added deterministic zero-AI `ResumeParser.parseStructuredSectionsLocally(rawText, uris)` so **Projects**, **Experience**, **Skills**, **Education**, and **Summary** are always parsed during Onboarding AND used as fallback during Profile import (never stripping resumes down to just name/phone/education).
+  - Wired `ResumeParser.aiProviderOverride = aiRouter` in `AppContainer.kt` so Profile Master Resume import works with NVIDIA NIM (not just Gemini).
+  - Added automatic `rawText` re-hydration in `TailoringPipeline.kt` so existing resumes already saved in Room DB immediately recover all projects, experience, and skills without even re-uploading.
+  - Added a zero-project-deletion safety net in `TailoringPipeline.kt` restoring any projects/experience/skills dropped by an LLM.
+- **Smart Apply Missing Form Controls Fix:** Updated `CAPTURE_COMPACT_DOM_JS` to prioritize active dialog/form controls (`input`, `textarea`, `select`, `combobox`, `radio`, `checkbox`, `contenteditable`) **before** header/footer `<a>` links, relaxed `opacity: 0` filtering for custom-styled form inputs, and raised the control cap from `60` → `90`.
+
 ## [0.27.0] - 2026-12-30
 
 ### Fixed
