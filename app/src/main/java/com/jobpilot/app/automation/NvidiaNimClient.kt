@@ -162,10 +162,14 @@ class NvidiaNimClient(
             appendLine("Return raw JSON only. No markdown fences or prose outside the JSON object.")
         }
 
-        val responseText = generateJsonCompletion(
+        // Disable extended thinking tokens so structured tailoring JSON returns in ~2-4s (never timing out at 30s).
+        val responseText = executeChatCompletion(
             systemPrompt = getSkillInstruction(),
             userPrompt = prompt,
-            temperature = 0.2
+            jsonMode = true,
+            temperature = 0.2,
+            maxTokens = 4096,
+            enableThinking = false
         ).getOrElse { return@withContext Result.failure(it) }
 
         val decoded = decodeJsonPayload<GeminiEvaluationResult>(responseText)

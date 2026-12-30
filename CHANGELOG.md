@@ -2,6 +2,13 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.30.0] - 2026-12-30
+
+### Fixed
+- **Live Tailoring Timeout (`30s`):** `NvidiaNimClient.evaluateAndTailorJob` now explicitly sends `enableThinking = false` with `maxTokens = 4096` so Nemotron returns full tailored resume JSON in ~2–4s instead of burning >30s in reasoning tokens.
+- **Line-by-Line CID Spacing Collapse:** Fixed `ResumeParser.collapseInterCharSpaces` (which previously swallowed newlines via `\s{2,}` leaving `P R O J E C T S J o b P i l o t` spaced), now splitting cleanly by line, restoring section headers (`SUMMARY`, `EDUCATION`, `PROJECTS`, `EXPERIENCE`, `SKILLS`), and recovering every project/experience/skill from existing Room DB resumes.
+- **Never Reuse Cached Empty PDFs:** `TailoringPipeline.ensureTailoredApplication` now rejects cached `ApplicationEntity` PDFs whose `tailoredJson` has zero projects and zero skill lines so tapping Tailor automatically regenerates the full resume.
+
 ## [0.29.0] - 2026-12-30
 
 ### Fixed

@@ -1160,18 +1160,28 @@ class ResumeParser(
         }
 
         private fun collapseInterCharSpaces(input: String): String {
-            // Convert 3+ spaces (real word break in spaced PDFs) to a sentinel, collapse single
-            // spaces between individual characters, then restore word breaks.
+            // Process line-by-line so newlines are never swallowed as \s{2,}.
             val sentinel = "\u0001"
-            val withSentinels = input
-                .replace(Regex("\\s{3,}"), sentinel)
-                .replace(Regex("\\s{2}"), sentinel)
-            val collapsed = withSentinels.replace(" ", "")
-            return collapsed
-                .replace(sentinel, " ")
-                .replace(Regex("'(?=[A-Z])"), "\n")
-                .replace(Regex("=(?=[A-Z])"), "\n")
+            val collapsedLines = input.split('\n', '\r').map { rawLine ->
+                val line = rawLine.trim()
+                if (line.isBlank()) return@map ""
+                val tokens = line.split(Regex(" +")).filter { it.isNotEmpty() }
+                val singleCharRatio = if (tokens.isEmpty()) 0.0 else tokens.count { it.length == 1 }.toDouble() / tokens.size
+                if (tokens.size >= 4 && singleCharRatio >= 0.55) {
+                    line
+                        .replace(Regex(" {2,}"), sentinel)
+                        .replace(" ", "")
+                        .replace(sentinel, " ")
+                } else {
+                    line
+                }
+            }
+            return collapsedLines.joinToString("\n")
+                .replace('\t', '&')
+                .replace(Regex("'(?=[A-Z0-9])"), "\n")
+                .replace(Regex("=(?=[A-Z0-9])"), "\n")
                 .replace(Regex("(?<!\\S)_(?!\\S)"), "|")
+                .replace(Regex("\\b(SUMMARY|EDUCATION|PROJECTS|TECHNICAL SKILLS|SKILLS|EXPERIENCE(?:\\s*&\\s*LEADERSHIP)?|CERTIFICATIONS)\\b(?=\\s+\\S)"), "$1\n")
         }
 
         /**

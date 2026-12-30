@@ -46,10 +46,12 @@ class TailoringPipeline(
     ): Result<ApplicationEntity> =
         withContext(Dispatchers.IO) {
             val existing = repository.getApplicationByJobId(job.id)
-            if (existing != null &&
+            val existingLooksComplete = existing != null &&
                 existing.tailoredPdfPath.isNotBlank() &&
-                File(existing.tailoredPdfPath).exists()
-            ) {
+                File(existing.tailoredPdfPath).exists() &&
+                (existing.tailoredJson.contains("\"projects\":[{") ||
+                    existing.tailoredJson.contains("\"skillLines\":[{"))
+            if (existingLooksComplete && existing != null) {
                 return@withContext Result.success(existing)
             }
             tailorJob(job, applicantProfile)
@@ -441,7 +443,7 @@ class TailoringPipeline(
     }
 
     companion object {
-        private const val TAILOR_TIMEOUT_MS = 30_000L
+        private const val TAILOR_TIMEOUT_MS = 45_000L
         private val YEAR_REGEX = Regex("\\b(19|20)\\d{2}\\b")
         private val EXPECTED_GRAD_YEAR_REGEX = Regex(
             "(?:expected\\s+grad(?:uation)?|grad(?:uating)?|class\\s+of)[:\\s\\-–—]*(20\\d{2})",
