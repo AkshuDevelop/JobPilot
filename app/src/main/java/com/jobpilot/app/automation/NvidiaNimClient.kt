@@ -303,52 +303,47 @@ class NvidiaNimClient(
         systemPrompt: String,
         userPrompt: String,
         profile: AiTaskProfile
-    ): Result<String> = generateJsonCompletion(
-        systemPrompt = systemPrompt,
-        userPrompt = userPrompt,
-        temperature = profile.temperature,
-        maxTokens = profile.maxTokens
-    )
+    ): Result<String> = withContext(Dispatchers.IO) {
+        executeChatCompletion(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            jsonMode = true,
+            temperature = profile.temperature,
+            maxTokens = profile.maxTokens,
+            enableThinking = profile.enableThinking
+        )
+    }
 
     private suspend fun executeChatCompletion(
         systemPrompt: String,
         userPrompt: String,
         jsonMode: Boolean,
         temperature: Double,
-        maxTokens: Int? = null
+        maxTokens: Int? = null,
+        enableThinking: Boolean = true
     ): Result<String> {
         val apiKey = requireApiKey().getOrElse { return Result.failure(it) }
         val model = activeModel.ifBlank { DEFAULT_MODEL }
-        val resolvedMaxTokens = (maxTokens ?: DEFAULT_MAX_TOKENS).coerceIn(MIN_MAX_TOKENS, MAX_MAX_TOKENS)
-
+        var resolvedMaxTokens = (maxTokens ?: DEFAULT_MAX_TOKENS).coerceIn(MIN_MAX_TOKENS, MAX_MAX_TOKENS)
+        var sendThinkingFlag = !enableThinking
+        var retriedEmptyContent = false
         var useJsonObjectFormat = jsonMode
         var lastError: Throwable? = null
 
-        for (attempt in 0..2) {
+        for (attempt in 0..3) {
             if (attempt == 0) {
                 rateLimiter.acquireIfNeeded()
             }
 
-            val bodyJson = buildJsonObject {
-                put("model", model)
-                put("messages", buildJsonArray {
-                    add(buildJsonObject {
-                        put("role", "system")
-                        put("content", systemPrompt)
-                    })
-                    add(buildJsonObject {
-                        put("role", "user")
-                        put("content", userPrompt)
-                    })
-                })
-                put("temperature", temperature)
-                put("max_tokens", resolvedMaxTokens)
-                if (useJsonObjectFormat) {
-                    put("response_format", buildJsonObject {
-                        put("type", "json_object")
-                    })
-                }
-            }.toString()
+            val bodyJson = buildChatRequestJson(
+                model = model,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                temperature = temperature,
+                maxTokens = resolvedMaxTokens,
+                useJsonObjectFormat = useJsonObjectFormat,
+                disableThinking = sendThinkingFlag
+            )
 
             val request = Request.Builder()
                 .url("$BASE_URL/chat/completions")
@@ -362,6 +357,14 @@ class NvidiaNimClient(
                     val rawBody = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         val apiMessage = extractApiError(rawBody)
+                        // Strip chat_template_kwargs gracefully if a NIM model rejects it with 400
+                        if (response.code == 400 && sendThinkingFlag &&
+                            (apiMessage.contains("chat_template_kwargs", ignoreCase = true) ||
+                                apiMessage.contains("enable_thinking", ignoreCase = true))
+                        ) {
+                            sendThinkingFlag = false
+                            continue
+                        }
                         // Graceful retry without response_format if a specific NIM model rejects it with 400
                         if (response.code == 400 && useJsonObjectFormat &&
                             (apiMessage.contains("response_format", ignoreCase = true) ||
@@ -385,17 +388,18 @@ class NvidiaNimClient(
                         return Result.failure(IOException(friendly))
                     }
 
-                    val root = json.parseToJsonElement(rawBody).jsonObject
-                    val choices = root["choices"]?.jsonArray
-                    if (choices.isNullOrEmpty()) {
-                        return Result.failure(IOException("NVIDIA NIM returned an empty choices array."))
+                    val content = extractMessageText(rawBody)
+                    if (content.isNotBlank()) {
+                        return Result.success(content)
                     }
-                    val content = choices.first().jsonObject["message"]?.jsonObject?.get("content")
-                        ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    if (content.isBlank()) {
-                        return Result.failure(IOException("NVIDIA NIM response did not contain text content."))
+                    // Nemotron reasoning models may return content=null if thinking exhausted max_tokens.
+                    if (!retriedEmptyContent) {
+                        retriedEmptyContent = true
+                        sendThinkingFlag = true
+                        resolvedMaxTokens = DEFAULT_MAX_TOKENS
+                        continue
                     }
-                    return Result.success(content)
+                    return Result.failure(IOException("NVIDIA NIM response did not contain text content."))
                 }
             } catch (e: SocketTimeoutException) {
                 lastError = IOException("NVIDIA NIM timed out on $model.", e)
@@ -449,7 +453,104 @@ class NvidiaNimClient(
 
     companion object {
         const val BASE_URL = "https://integrate.api.nvidia.com/v1"
-        const val DEFAULT_MODEL = "nvidia/llama-3.3-nemotron-super-49b-v1.5"
+        const val DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        const val BACKUP_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+        const val FALLBACK_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+        val PINNED_MODELS: List<AiModelInfo> = listOf(
+            AiModelInfo(
+                id = DEFAULT_MODEL,
+                displayName = "nemotron-3.5-super-vl-120b-a12b (Default)",
+                description = "Fastest & Best — Pinned",
+                provider = AiProviderType.NVIDIA_NIM.label,
+                isRecommended = true
+            ),
+            AiModelInfo(
+                id = BACKUP_MODEL,
+                displayName = "nemotron-3-nano-omni-30b-a3b-reasoning",
+                description = "Fast Backup — Pinned",
+                provider = AiProviderType.NVIDIA_NIM.label,
+                isRecommended = true
+            ),
+            AiModelInfo(
+                id = FALLBACK_MODEL,
+                displayName = "nemotron-3.5-lightning-30b-a3b",
+                description = "Fallback — Pinned",
+                provider = AiProviderType.NVIDIA_NIM.label,
+                isRecommended = true
+            )
+        )
+
+        private val DEPRIORITIZED_MODELS = setOf(
+            "nemotron-3-ultra-550b-a55b",
+            "kimi-k3.1-pro"
+        )
+
+        /**
+         * Pure JVM-testable OpenAI-compatible chat request JSON builder.
+         * Sends `chat_template_kwargs: { enable_thinking: false }` when [disableThinking] is true.
+         */
+        fun buildChatRequestJson(
+            model: String,
+            systemPrompt: String,
+            userPrompt: String,
+            temperature: Double,
+            maxTokens: Int,
+            useJsonObjectFormat: Boolean,
+            disableThinking: Boolean
+        ): String = buildJsonObject {
+            put("model", model)
+            put("messages", buildJsonArray {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+                add(buildJsonObject {
+                    put("role", "user")
+                    put("content", userPrompt)
+                })
+            })
+            put("temperature", temperature)
+            put("max_tokens", maxTokens)
+            if (disableThinking) {
+                put("chat_template_kwargs", buildJsonObject {
+                    put("enable_thinking", false)
+                })
+            }
+            if (useJsonObjectFormat) {
+                put("response_format", buildJsonObject {
+                    put("type", "json_object")
+                })
+            }
+        }.toString()
+
+        /**
+         * Pure JVM-testable resilient response extractor.
+         * Reads `message.content` first; if null/blank (e.g., reasoning models that emitted
+         * everything in `message.reasoning_content`), extracts a valid JSON or text payload
+         * from `message.reasoning_content` if present.
+         */
+        fun extractMessageText(rawBody: String): String {
+            if (rawBody.isBlank()) return ""
+            val parser = Json { ignoreUnknownKeys = true; isLenient = true }
+            val root = runCatching { parser.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return ""
+            val message = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
+                ?: return ""
+            val content = message["content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (content.isNotBlank()) return content
+            val reasoning = message["reasoning_content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (reasoning.isBlank()) return ""
+            // Prefer an embedded JSON object if one exists inside reasoning_content
+            val start = reasoning.indexOf('{')
+            val end = reasoning.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                val slice = reasoning.substring(start, end + 1)
+                if (runCatching { parser.parseToJsonElement(slice) }.isSuccess) {
+                    return slice
+                }
+            }
+            return ""
+        }
         private const val SKILL_ASSET_PATH = "resume-tailor-skill.md"
         private const val MAX_JD_CHARS = 12_000
         private const val MAX_BENCHMARK_CHARS = 5_000
@@ -538,12 +639,13 @@ class NvidiaNimClient(
                 ?: return emptyList()
             val data = root["data"]?.jsonArray ?: return emptyList()
 
-            return data.mapNotNull { el ->
+            val parsed = data.mapNotNull { el ->
                 val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
                 val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 if (id.isBlank()) return@mapNotNull null
                 val lower = id.lowercase(Locale.US)
                 if (NON_CHAT_MODEL_KEYWORDS.any { lower.contains(it) }) return@mapNotNull null
+                if (DEPRIORITIZED_MODELS.any { lower.contains(it) }) return@mapNotNull null
 
                 val owner = obj["owned_by"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val shortName = id.substringAfter('/')
@@ -555,10 +657,15 @@ class NvidiaNimClient(
                     provider = AiProviderType.NVIDIA_NIM.label,
                     isRecommended = isNemotron
                 )
-            }.distinctBy { it.id }
+            }
+            val pinnedIds = PINNED_MODELS.map { it.id }.toSet()
+            return (PINNED_MODELS + parsed.filterNot { it.id in pinnedIds })
+                .distinctBy { it.id }
                 .sortedWith(
-                    compareByDescending<AiModelInfo> { it.isRecommended }
-                        .thenByDescending { it.id == DEFAULT_MODEL }
+                    compareByDescending<AiModelInfo> { it.id == DEFAULT_MODEL }
+                        .thenByDescending { it.id == BACKUP_MODEL }
+                        .thenByDescending { it.id == FALLBACK_MODEL }
+                        .thenByDescending { it.isRecommended }
                         .thenBy { it.id.lowercase(Locale.US) }
                 )
         }

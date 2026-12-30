@@ -145,6 +145,52 @@ object SmartApplyModalHelper {
      * Validates a popup (`target="_blank"` / `window.open`) URL before forwarding it into
      * the parent WebView. Allows only `http` / `https` URLs to prevent custom-scheme crashes.
      */
+    /**
+     * Pure Kotlin JS helper injecting a PDF directly into `<input type="file">` via
+     * `Uint8Array` + `File` + `DataTransfer`, dispatching `input` and `change` events.
+     */
+    private fun jsQuote(raw: String): String =
+        "\"" + raw
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r") + "\""
+
+    fun buildDataTransferUploadJs(
+        base64Pdf: String,
+        fileName: String,
+        jpIdx: Int = -1
+    ): String {
+        val safeName = jsQuote(fileName.ifBlank { "resume.pdf" })
+        val safeB64 = jsQuote(base64Pdf)
+        val selector = if (jpIdx >= 0) {
+            "document.querySelector('[data-jp-idx=\"$jpIdx\"]')"
+        } else {
+            "document.querySelector('input[type=\"file\"]')"
+        }
+        return """
+            (function() {
+              try {
+                const input = $selector || document.querySelector('input[type="file"]');
+                if (!input) return false;
+                const b64 = $safeB64;
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                const file = new File([bytes], $safeName, { type: 'application/pdf' });
+                const dt = new DataTransfer();
+                dt.items.add(file);
+                input.files = dt.files;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+                return input.files && input.files.length > 0;
+              } catch (_) {
+                return false;
+              }
+            })();
+        """.trimIndent()
+    }
+
     fun sanitizePopupUrl(rawUrl: String?): String? {
         val trimmed = rawUrl?.trim().orEmpty()
         if (trimmed.isBlank()) return null
@@ -741,6 +787,35 @@ class SmartApplyController {
                 if (cont.isActive) cont.resume(clean)
             }
         }
+
+    /**
+     * Directly attaches a tailored PDF file into `<input type="file">` via JS `DataTransfer`
+     * (no Android picker crash across Internshala, Wellfound, Instahyre, Greenhouse, Lever, Ashby, Workday).
+     */
+    fun uploadResumeViaDataTransfer(
+        pdfFile: File,
+        jpIdx: Int = -1,
+        onResult: (Boolean) -> Unit
+    ) {
+        val wv = webView ?: run {
+            onResult(false)
+            return
+        }
+        if (!pdfFile.exists() || pdfFile.length() == 0L) {
+            onResult(false)
+            return
+        }
+        val b64 = runCatching {
+            android.util.Base64.encodeToString(pdfFile.readBytes(), android.util.Base64.NO_WRAP)
+        }.getOrNull() ?: run {
+            onResult(false)
+            return
+        }
+        val script = SmartApplyModalHelper.buildDataTransferUploadJs(b64, pdfFile.name, jpIdx)
+        safeEvalJs(wv, script) { raw ->
+            onResult(raw?.trim()?.equals("true", ignoreCase = true) == true)
+        }
+    }
 
     /**
      * Clicks a non-submit multi-step button (`Next`, `Continue`, `Save & Continue`).

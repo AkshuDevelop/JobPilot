@@ -16,15 +16,16 @@ import java.io.IOException
 
 /**
  * Token/determinism profiles for task-scoped LLM calls.
- * - [STRUCTURED_FAST]: deterministic extraction, batch scoring, DOM action JSON (temp 0.0, maxTokens 768).
- * - [REASONING]: multi-step analysis, resume tailoring, nuanced matching (temp 0.25, maxTokens 2048).
+ * - [STRUCTURED_FAST]: deterministic extraction, batch scoring, DOM action JSON (temp 0.0, maxTokens 1536, thinking off).
+ * - [REASONING]: multi-step analysis, resume tailoring, nuanced matching (temp 0.25, maxTokens 4096, thinking on).
  */
 enum class AiTaskProfile(
     val temperature: Double,
-    val maxTokens: Int
+    val maxTokens: Int,
+    val enableThinking: Boolean
 ) {
-    STRUCTURED_FAST(temperature = 0.0, maxTokens = 768),
-    REASONING(temperature = 0.25, maxTokens = 2048)
+    STRUCTURED_FAST(temperature = 0.0, maxTokens = 1536, enableThinking = false),
+    REASONING(temperature = 0.25, maxTokens = 4096, enableThinking = true)
 }
 
 /**

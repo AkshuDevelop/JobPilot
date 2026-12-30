@@ -40,6 +40,6 @@ class NvidiaNimClientTest {
         // Nemotron models should be pinned at the top and marked recommended
         assertTrue(models.first().id.contains("nemotron", ignoreCase = true))
         assertTrue(models.first().isRecommended)
-        assertEquals("nvidia/llama-3.3-nemotron-super-49b-v1.5", models.first().id)
+        assertEquals("nvidia/nemotron-3.5-super-vl-120b-a12b", models.first().id)
     }
 }

@@ -2,6 +2,17 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.27.0] - 2026-12-30
+
+### Fixed
+- **NVIDIA NIM `"did not contain text"` Root Cause:**
+  - `AiTaskProfile.STRUCTURED_FAST` now sends `"chat_template_kwargs": { "enable_thinking": false }` (gracefully stripped on HTTP 400 retry) with `max_tokens = 1536`, `temperature = 0.0`.
+  - `AiTaskProfile.REASONING` raised to `max_tokens = 4096` so Nemotron reasoning models never truncate mid-thought.
+  - Added resilient `extractMessageText(...)` reading `message.content` first and extracting JSON from `message.reasoning_content` if `content` is null/blank, plus automatic single retry with `enable_thinking = false` and `max_tokens = 4096`.
+  - Pinned verified live models at the top of the picker (default: `nvidia/nemotron-3.5-super-vl-120b-a12b`, backup: `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, fallback: `nvidia/nemotron-3.5-lightning-30b-a3b`) and filtered out broken preview models (`nemotron-3-ultra-550b-a55b`, `kimi-k3.1-pro`).
+- **Single-Shot `ApplicationBundleGenerator` & Hard 30s Tailoring Timeout:** Added `ApplicationBundleGenerator` combining tailored resume JSON (all projects preserved & locked via `ResumeEntityLock`), Hook-Proof-Ask cold email, LinkedIn DM, and cover note. Wrapped AI tailoring in a hard `30s` timeout with a deterministic locked-Master-Resume fallback (JD-reordered projects) so tailoring never hangs.
+- **Direct JS `DataTransfer` Resume Upload:** Added `SmartApplyModalHelper.buildDataTransferUploadJs` and `SmartApplyController.uploadResumeViaDataTransfer` to inject tailored PDF bytes directly into `<input type="file">` without picker crashes.
+
 ## [0.26.0] - 2026-12-30
 
 ### Added

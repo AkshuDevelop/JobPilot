@@ -185,9 +185,9 @@ class V26AiEngineTest {
     @Test
     fun aiTaskProfileAndJsonAutoRepairContract() = runTest {
         assertEquals(0.0, AiTaskProfile.STRUCTURED_FAST.temperature, 0.0001)
-        assertEquals(768, AiTaskProfile.STRUCTURED_FAST.maxTokens)
+        assertEquals(1536, AiTaskProfile.STRUCTURED_FAST.maxTokens)
         assertEquals(0.25, AiTaskProfile.REASONING.temperature, 0.0001)
-        assertEquals(2048, AiTaskProfile.REASONING.maxTokens)
+        assertEquals(4096, AiTaskProfile.REASONING.maxTokens)
 
         assertTrue(AiRouter.isValidJsonPayload("""{"ok":true}"""))
         assertTrue(AiRouter.isValidJsonPayload("```json\n[{\"id\":1}]\n```"))

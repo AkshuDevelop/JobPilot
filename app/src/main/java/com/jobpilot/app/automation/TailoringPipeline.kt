@@ -13,6 +13,7 @@ import com.jobpilot.app.data.repo.JobPilotRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -93,16 +94,53 @@ class TailoringPipeline(
         // 1. Keyword benchmark (7-day Room cache first)
         val benchmark = keywordBenchmarker.benchmarkForRole(job.title, job.description)
 
-        // 2. Single structured AI evaluation + tailoring call (routed via AiRouter when available)
-        val eval = aiProvider.evaluateAndTailorJob(
-            job = job,
-            masterResume = masterResume.copy(
-                fullName = if (realName != "Candidate") realName else masterResume.fullName,
-                email = realEmail
-            ),
-            benchmarkContext = benchmark.contextText,
-            masterResumeRawText = profileEntity.rawText
-        ).getOrElse { return@withContext Result.failure(it) }
+        // 2. Single structured AI evaluation + tailoring call with hard 30s timeout so tailoring never hangs.
+        val evalResult = withTimeoutOrNull(TAILOR_TIMEOUT_MS) {
+            aiProvider.evaluateAndTailorJob(
+                job = job,
+                masterResume = masterResume.copy(
+                    fullName = if (realName != "Candidate") realName else masterResume.fullName,
+                    email = realEmail
+                ),
+                benchmarkContext = benchmark.contextText,
+                masterResumeRawText = profileEntity.rawText
+            )
+        } ?: Result.failure(
+            java.util.concurrent.TimeoutException(
+                "AI tailoring timed out after 30s. Tap Retry or generate a clean deterministic ATS PDF from your locked Master Resume."
+            )
+        )
+        val eval = evalResult.getOrElse {
+            // Deterministic fallback: generate clean ATS PDF from locked Master Resume (keyword-reordered projects)
+            val fallbackBundle = ApplicationBundleGenerator.buildDeterministicFallbackBundle(
+                job = job,
+                masterResume = masterResume,
+                applicantProfile = applicantProfile
+            )
+            val fallbackPdf = runCatching {
+                atsPdfBuilder.buildResumePdf(fallbackBundle.tailoredResume, job.title)
+            }.getOrElse { return@withContext Result.failure(it) }
+            val fallbackSafeEmail = if (EmailRecipientValidator.isBlocked(job.contactEmail.trim())) "" else job.contactEmail.trim()
+            val fallbackApp = ApplicationEntity(
+                jobId = job.id,
+                tailoredPdfPath = fallbackPdf.file.absolutePath,
+                tailoredPdfFilename = fallbackPdf.filename,
+                tailoredJson = json.encodeToString(fallbackBundle.tailoredResume),
+                keywordsMatchedJson = json.encodeToString(emptyList<String>()),
+                keywordsGapsJson = json.encodeToString(emptyList<String>()),
+                changeLogJson = json.encodeToString(
+                    listOf("AI fallback (${it.message ?: "error"}) — built locked Master Resume PDF with JD-reordered projects.") +
+                        fallbackPdf.trimLog
+                ),
+                emailTo = fallbackSafeEmail,
+                emailSubject = fallbackBundle.coldEmailSubject,
+                emailBody = fallbackBundle.coldEmailBody,
+                stage = JobStage.READY.name,
+                updatedAt = System.currentTimeMillis()
+            )
+            val savedId = repository.upsertApplication(fallbackApp)
+            return@withContext Result.success(fallbackApp.copy(id = savedId))
+        }
 
         val safeEducation = sanitizeEducation(
             entries = eval.tailoredResume.education,
@@ -352,6 +390,7 @@ class TailoringPipeline(
     }
 
     companion object {
+        private const val TAILOR_TIMEOUT_MS = 30_000L
         private val YEAR_REGEX = Regex("\\b(19|20)\\d{2}\\b")
         private val EXPECTED_GRAD_YEAR_REGEX = Regex(
             "(?:expected\\s+grad(?:uation)?|grad(?:uating)?|class\\s+of)[:\\s\\-–—]*(20\\d{2})",
