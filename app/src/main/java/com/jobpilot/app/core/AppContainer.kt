@@ -42,67 +42,111 @@ class AppContainer(context: Context) {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    val database: JobPilotDatabase = JobPilotDatabase.create(appContext)
-    val keyVault: SecureKeyVault = SecureKeyVault(appContext)
+    val database: JobPilotDatabase by lazy {
+        JobPilotDatabase.create(appContext)
+    }
+
+    val keyVault: SecureKeyVault by lazy {
+        SecureKeyVault(appContext)
+    }
+
     val preferences: AppPreferences = AppPreferences(appContext)
-    val serperClient: SerperClient = SerperClient(httpClient, json)
-    val feedScanner: FeedScanner = FeedScanner(httpClient)
+
+    val serperClient: SerperClient by lazy {
+        SerperClient(httpClient, json)
+    }
+
+    val feedScanner: FeedScanner by lazy {
+        FeedScanner(httpClient)
+    }
+
     val manualPostParser: ManualPostParser = ManualPostParser()
 
-    val repository: JobPilotRepository = JobPilotRepository(
-        database = database,
-        keyVault = keyVault,
-        preferences = preferences,
-        serperClient = serperClient,
-        feedScanner = feedScanner,
-        manualPostParser = manualPostParser,
-        json = json
-    )
+    val repository: JobPilotRepository by lazy {
+        JobPilotRepository(
+            database = database,
+            keyVault = keyVault,
+            preferences = preferences,
+            serperClient = serperClient,
+            feedScanner = feedScanner,
+            manualPostParser = manualPostParser,
+            json = json
+        ).apply {
+            onQualifyingJobsDiscovered = { jobs ->
+                val ids = jobs.take(3).map { it.id }.filter { it > 0L }
+                if (ids.isNotEmpty()) {
+                    PreGenerationWorker.enqueue(appContext, ids)
+                }
+            }
+            portalCrawlRunner = { portals, settings, resumeKeywords ->
+                portalCrawler.crawlPortals(portals, settings, resumeKeywords)
+            }
+            renderedJdFetcher = { url ->
+                portalCrawler.fetchRenderedJdText(url)
+            }
+        }
+    }
 
-    val geminiClient: GeminiClient = GeminiClient(
-        context = appContext,
-        httpClient = httpClient,
-        json = json,
-        keyVault = keyVault
-    )
+    val geminiClient: GeminiClient by lazy {
+        GeminiClient(
+            context = appContext,
+            httpClient = httpClient,
+            json = json,
+            keyVault = keyVault
+        )
+    }
 
-    val nvidiaClient: NvidiaNimClient = NvidiaNimClient(
-        context = appContext,
-        httpClient = httpClient,
-        json = json,
-        keyVault = keyVault
-    )
+    val nvidiaClient: NvidiaNimClient by lazy {
+        NvidiaNimClient(
+            context = appContext,
+            httpClient = httpClient,
+            json = json,
+            keyVault = keyVault
+        )
+    }
 
-    val aiRouter: AiRouter = AiRouter(
-        geminiClient = geminiClient,
-        nvidiaClient = nvidiaClient,
-        keyVault = keyVault
-    )
+    val aiRouter: AiRouter by lazy {
+        AiRouter(
+            geminiClient = geminiClient,
+            nvidiaClient = nvidiaClient,
+            keyVault = keyVault
+        )
+    }
 
-    val resumeParser: ResumeParser = ResumeParser(
-        context = appContext,
-        geminiClient = geminiClient,
-        json = json
-    )
+    val resumeParser: ResumeParser by lazy {
+        ResumeParser(
+            context = appContext,
+            geminiClient = geminiClient,
+            json = json
+        )
+    }
 
-    val keywordBenchmarker: KeywordBenchmarker = KeywordBenchmarker(
-        repository = repository,
-        serperClient = serperClient,
-        keyVault = keyVault
-    )
+    val keywordBenchmarker: KeywordBenchmarker by lazy {
+        KeywordBenchmarker(
+            repository = repository,
+            serperClient = serperClient,
+            keyVault = keyVault
+        )
+    }
 
-    val atsPdfBuilder: AtsPdfBuilder = AtsPdfBuilder(context = appContext)
+    val atsPdfBuilder: AtsPdfBuilder by lazy {
+        AtsPdfBuilder(context = appContext)
+    }
 
-    val tailoringPipeline: TailoringPipeline = TailoringPipeline(
-        repository = repository,
-        geminiClient = geminiClient,
-        keywordBenchmarker = keywordBenchmarker,
-        atsPdfBuilder = atsPdfBuilder,
-        json = json,
-        aiRouter = aiRouter
-    )
+    val tailoringPipeline: TailoringPipeline by lazy {
+        TailoringPipeline(
+            repository = repository,
+            geminiClient = geminiClient,
+            keywordBenchmarker = keywordBenchmarker,
+            atsPdfBuilder = atsPdfBuilder,
+            json = json,
+            aiRouter = aiRouter
+        )
+    }
 
-    val portalCrawler: PortalCrawler = PortalCrawler(context = appContext)
+    val portalCrawler: PortalCrawler by lazy {
+        PortalCrawler(context = appContext)
+    }
 
     init {
         PreGenerationWorker.preGenRunner = { _, jobId ->
@@ -118,36 +162,30 @@ class AppContainer(context: Context) {
                 tailoringPipeline.ensureTailoredApplication(job, settings.applicantProfile)
             }
         }
-        repository.onQualifyingJobsDiscovered = { jobs ->
-            val ids = jobs.take(3).map { it.id }.filter { it > 0L }
-            if (ids.isNotEmpty()) {
-                PreGenerationWorker.enqueue(appContext, ids)
-            }
-        }
-        repository.portalCrawlRunner = { portals, settings, resumeKeywords ->
-            portalCrawler.crawlPortals(portals, settings, resumeKeywords)
-        }
-        repository.renderedJdFetcher = { url ->
-            portalCrawler.fetchRenderedJdText(url)
-        }
     }
 
-    val gmailAuthManager: GmailAuthManager = GmailAuthManager(
-        context = appContext,
-        keyVault = keyVault
-    )
+    val gmailAuthManager: GmailAuthManager by lazy {
+        GmailAuthManager(
+            context = appContext,
+            keyVault = keyVault
+        )
+    }
 
-    val gmailSender: GmailSender = GmailSender(
-        httpClient = httpClient,
-        repository = repository,
-        gmailAuthManager = gmailAuthManager,
-        json = json
-    )
+    val gmailSender: GmailSender by lazy {
+        GmailSender(
+            httpClient = httpClient,
+            repository = repository,
+            gmailAuthManager = gmailAuthManager,
+            json = json
+        )
+    }
 
-    val referralFinder: ReferralFinder = ReferralFinder(
-        httpClient = httpClient,
-        serperClient = serperClient,
-        keyVault = keyVault,
-        json = json
-    )
+    val referralFinder: ReferralFinder by lazy {
+        ReferralFinder(
+            httpClient = httpClient,
+            serperClient = serperClient,
+            keyVault = keyVault,
+            json = json
+        )
+    }
 }

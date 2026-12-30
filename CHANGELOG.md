@@ -2,6 +2,17 @@
 
 All notable changes to **JobPilot** will be documented in this file.
 
+## [0.25.0] - 2026-12-30
+
+### Added
+- **Gmail Readonly Reply Tracking & Platform Alerts:** Extended `GmailAuthManager` to request `gmail.readonly` alongside `gmail.send` with actionable re-auth handling. Upgraded `GmailReplyTracker` with periodic 90-minute WorkManager polling (`includeSpamTrash=true`, `maxResults=40`) matching sent referrals (saving `replySnippet`/`replyUpdatedAt`), sent applications, and platform alert emails (`Internshala`, `LinkedIn`, `Naukri`, `Wellfound`, `Unstop`, `Instahyre`). Added `PlatformInboxChecker` (offscreen WebView reusing `PortalCookieHelper` cookies) and `JobNotificationHelper.notifyPlatformMessages(...)` with `[SPAM]` badge support.
+- **Additive Room v3 -> v4 Migration:** Added `MIGRATION_3_4` (no `DROP TABLE`, no destructive migration) adding `replySnippet`/`replyUpdatedAt` on `referrals`, `platform_alerts` table + indices, and performance indices on `jobs` (`isSaved`, `validityStatus`, `matchScore`, `updatedAt`).
+- **Universal Smart Apply Agent v2:** Enhanced `CAPTURE_SNAPSHOT_JS` with `validationErrors`, `hasLoginOrCaptcha`, and `hasVisibleFinalSubmit`; made `waitForPageChange(...)` wake early on validation errors. `SmartApplyAgent` now pauses immediately on login/CAPTCHA/OTP walls, injects validation errors at the top of prompts, pauses after 3 consecutive unchanged `pageHash` steps, and pauses cleanly when final `Submit` is visible with no unfilled required fields. Added generic multi-page career site fallback guidance in `SmartApplyPlaybook`.
+
+### Performance & Reliability
+- **Faster Cold Start & Crash Resilience:** Converted 16 heavy dependencies in `AppContainer` to `by lazy` so `Application.onCreate()` avoids synchronous crypto/Keystore/DB/client work on the main thread. Installed a non-swallowing `UncaughtExceptionHandler` (`JobPilotCrash`) and pre-warmed `database`, `keyVault`, and periodic Gmail reply tracking on `Dispatchers.IO`.
+- **Smooth 60fps Search in `HomeScreen`:** Split monolithic filtering into `gateFilteredJobs` (runs only when jobs/settings/filters change) and a `120ms` debounced `filteredJobs` substring search.
+
 ## [0.24.0] - 2026-12-25
 
 ### Fixed

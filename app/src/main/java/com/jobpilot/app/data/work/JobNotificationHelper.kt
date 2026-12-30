@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.jobpilot.app.MainActivity
 import com.jobpilot.app.data.db.JobEntity
+import com.jobpilot.app.data.db.PlatformAlertEntity
 import com.jobpilot.app.data.db.ReferralEntity
 import com.jobpilot.app.data.model.JobValidityStatus
 import com.jobpilot.app.data.model.ReferralStatus
@@ -27,6 +28,7 @@ object JobNotificationHelper {
     private const val CHANNEL_REPLY_NAME = "Referral Reply Alerts"
     private const val CHANNEL_REPLY_DESC = "High-priority alerts when a referral receives a reply (Inbox or Spam)."
     private const val NOTIFICATION_ID_REPLY = 4202
+    private const val NOTIFICATION_ID_PLATFORM = 4203
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -203,6 +205,70 @@ object JobNotificationHelper {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_REPLY, notification)
+        }
+    }
+
+    /**
+     * Posts a grouped notification on [CHANNEL_REPLY_ID] for new platform email alerts
+     * or unread portal inbox messages. Shows platform name, unread count / subject snippet,
+     * and a `[SPAM]` badge when flagged as spam.
+     */
+    fun notifyPlatformMessages(context: Context, alerts: List<PlatformAlertEntity>) {
+        if (alerts.isEmpty()) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        ensureReplyChannel(context)
+
+        val spamCount = alerts.count { it.isSpam }
+        val totalUnread = alerts.sumOf { if (it.unreadCount > 0) it.unreadCount else 1 }
+        val title = when {
+            alerts.size == 1 -> {
+                val a = alerts.first()
+                val spamTag = if (a.isSpam) " [SPAM]" else ""
+                val countLabel = if (a.unreadCount > 1) " (${a.unreadCount} unread)" else ""
+                "${a.platform}$countLabel$spamTag"
+            }
+            spamCount > 0 -> "$totalUnread platform alert(s) - $spamCount in Spam"
+            else -> "$totalUnread new platform message(s)"
+        }
+
+        val preview = alerts.take(6).joinToString("\n") { alert ->
+            val spamBadge = if (alert.isSpam) " [SPAM]" else ""
+            val countBadge = if (alert.unreadCount > 1) " (${alert.unreadCount})" else ""
+            val detail = alert.subject.ifBlank { alert.snippet }.ifBlank { "New message" }.take(120)
+            "• ${alert.platform}$countBadge: $detail$spamBadge"
+        }
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            2,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_REPLY_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_more)
+            .setContentTitle(title)
+            .setContentText(preview.take(200))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_PLATFORM, notification)
         }
     }
 }

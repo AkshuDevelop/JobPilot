@@ -101,6 +101,14 @@ object SmartApplyPlaybook {
         }
     }
 
+    const val DEFAULT_GENERIC_HINT =
+        "GENERIC CAREER PORTAL: Treat this as a multi-page application form on a company careers site. " +
+            "Inspect formHtmlSummary and interactiveElements carefully, fill every unfilled visible field truthfully " +
+            "from the candidate profile, attach_pdf for resume/CV upload fields, and handle custom dropdowns by clicking " +
+            "the trigger and choosing the matching option. Advance through 'Apply', 'Apply now', 'Next', 'Continue', " +
+            "and 'Review' buttons page by page. If inline validation errors appear, fix the missing or invalid field " +
+            "before advancing again. Pause for user review once the final 'Submit' button is ready."
+
     /** Builds the platform-specific guidance appended to the AI system prompt. */
     fun systemPromptFor(url: String): String {
         val p = detect(url)
@@ -108,7 +116,9 @@ object SmartApplyPlaybook {
             "\n\nPLATFORM: ${p.name} (${p.urlContains.joinToString(", ")})\n" +
                 "${p.systemHint}\n" +
                 "NOTABLE UI: ${p.notes.joinToString(" · ")}"
-        } else ""
+        } else {
+            "\n\nPLATFORM: Generic Career Site\n$DEFAULT_GENERIC_HINT"
+        }
     }
 
     /** Maps platform-agnostic action aliases to the executor's supported types. */

@@ -13,7 +13,10 @@ import com.jobpilot.app.data.model.RoleMode
     indices = [
         Index(value = ["normalizedUrlHash"], unique = true),
         Index(value = ["matchScore"]),
-        Index(value = ["createdAt"])
+        Index(value = ["createdAt"]),
+        Index(value = ["isSaved"]),
+        Index(value = ["validityStatus"]),
+        Index(value = ["updatedAt"])
     ]
 )
 data class JobEntity(
@@ -105,6 +108,10 @@ data class ReferralEntity(
     val companyDomain: String = "",
     /** SENT / REPLIED / REPLIED_IN_SPAM / BOUNCED / AUTO_REPLY / FOLLOW_UP_DUE (empty until sent). */
     val replyStatus: String = "",
+    /** Latest inbound reply snippet for UI display. */
+    val replySnippet: String = "",
+    /** Timestamp when the latest reply status/snippet was updated. */
+    val replyUpdatedAt: Long = 0L,
     val sentAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
@@ -146,4 +153,27 @@ data class KeywordBenchmarkCacheEntity(
     val verbPhrasesJson: String = "[]",
     val sourceUrlsJson: String = "[]",
     val cachedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "platform_alerts",
+    indices = [
+        Index(value = ["platform"]),
+        Index(value = ["receivedAt"]),
+        Index(value = ["externalId"])
+    ]
+)
+data class PlatformAlertEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val externalId: String = "",
+    val platform: String = "",
+    val source: String = "EMAIL",
+    val sender: String = "",
+    val subject: String = "",
+    val snippet: String = "",
+    val unreadCount: Int = 0,
+    val isSpam: Boolean = false,
+    val isRead: Boolean = false,
+    val receivedAt: Long = System.currentTimeMillis()
 )

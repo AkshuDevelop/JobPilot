@@ -58,6 +58,8 @@ class SmartApplyAgent(
         val clickSignatures = mutableListOf<String>()
         var totalActions = 0
         var lastUrl = ""
+        var lastPageHash = ""
+        var unchangedHashCount = 0
         // Platform-specific AI guidance injected into every step prompt.
         val platformHint = SmartApplyPlaybook.systemPromptFor(job.url)
 
@@ -81,9 +83,32 @@ class SmartApplyAgent(
             val currentHash = extractSnapshotField(snapshotJson, "pageHash")
             val hasNextOrApply = extractSnapshotField(snapshotJson, "hasVisibleNextOrApply")
                 .equals("true", ignoreCase = true)
+            val validationErrors = extractValidationErrors(snapshotJson)
+            val hasFinalSubmit = hasVisibleFinalSubmit(snapshotJson)
             val isConfirmed = isConfirmationPage(snapshotJson)
             if (isConfirmed) {
                 val msg = "Application confirmation detected on page!"
+                onStep(AgentStepEvent(step, safeMax, "done", msg, finished = true))
+                return AgentResult(true, msg, step, totalActions)
+            }
+            if (hasLoginOrCaptchaWall(snapshotJson)) {
+                val msg = "Login / CAPTCHA / OTP detected — complete it and tap Resume"
+                onStep(AgentStepEvent(step, safeMax, "blocked", msg, finished = true, error = true))
+                return AgentResult(false, msg, step, totalActions)
+            }
+            if (currentHash.isNotBlank() && currentHash == lastPageHash) {
+                unchangedHashCount++
+            } else {
+                unchangedHashCount = 0
+                lastPageHash = currentHash
+            }
+            if (unchangedHashCount >= 3) {
+                val msg = "Paused: page did not change for $unchangedHashCount consecutive steps. Please complete remaining field(s) or tap Resume."
+                onStep(AgentStepEvent(step, safeMax, "blocked", msg, finished = true, error = true))
+                return AgentResult(false, msg, step, totalActions)
+            }
+            if (hasFinalSubmit && validationErrors.isEmpty() && !hasUnfilledRequiredFields(snapshotJson)) {
+                val msg = "Final Submit button is visible and ready — review and tap Submit."
                 onStep(AgentStepEvent(step, safeMax, "done", msg, finished = true))
                 return AgentResult(true, msg, step, totalActions)
             }
@@ -110,7 +135,8 @@ class SmartApplyAgent(
                 resume = resume,
                 realName = realName,
                 history = history.takeLast(8),
-                platformHint = platformHint
+                platformHint = platformHint,
+                validationErrors = validationErrors
             )
 
             var rawResponse = aiRouter.generateJsonCompletion(
@@ -128,6 +154,7 @@ class SmartApplyAgent(
                 // Retry once after brief SPA hydration delay before falling back.
                 delay(700L)
                 val retrySnapshot = controller.capturePageSnapshot()
+                val retryValidationErrors = extractValidationErrors(retrySnapshot)
                 val retryPrompt = buildStepPrompt(
                     step = step,
                     maxSteps = safeMax,
@@ -137,7 +164,8 @@ class SmartApplyAgent(
                     resume = resume,
                     realName = realName,
                     history = history.takeLast(8),
-                    platformHint = platformHint
+                    platformHint = platformHint,
+                    validationErrors = retryValidationErrors
                 )
                 rawResponse = aiRouter.generateJsonCompletion(
                     systemPrompt = AGENT_SYSTEM_PROMPT,
@@ -168,7 +196,7 @@ class SmartApplyAgent(
                                 "Step $step/$safeMax · $domCount controls · Fallback filled $fallbackFilled & clicked Next, waiting for next page..."
                             )
                         )
-                        controller.waitForPageChange(currentHash, currentUrl, timeoutMs = 7500L)
+                        controller.waitForPageChange(currentHash, currentUrl, timeoutMs = 7500L, previousValidationErrors = validationErrors)
                         continue
                     }
                 }
@@ -204,7 +232,7 @@ class SmartApplyAgent(
                                         "Step $step/$safeMax · $domCount controls · Advancing to next page..."
                                     )
                                 )
-                                controller.waitForPageChange(currentHash, currentUrl, timeoutMs = 7500L)
+                                controller.waitForPageChange(currentHash, currentUrl, timeoutMs = 7500L, previousValidationErrors = validationErrors)
                                 continue
                             }
                         }
@@ -232,7 +260,7 @@ class SmartApplyAgent(
                         val detail = action.reason.ifBlank { "Clicked element #${action.idx}" }
                         history += "step $step: click(${action.idx}) -> ${if (ok) "ok" else "miss"} ($detail)"
                         onStep(AgentStepEvent(step, safeMax, "click", "Step $step/$safeMax · $domCount controls · $detail (waiting for page...)"))
-                        controller.waitForPageChange(currentHash, currentUrl, timeoutMs = 7500L)
+                        controller.waitForPageChange(currentHash, currentUrl, timeoutMs = 7500L, previousValidationErrors = validationErrors)
                         controller.ensureModalVisibleAndScrollSubmit()
                     }
 
@@ -269,8 +297,15 @@ class SmartApplyAgent(
         resume: ResumeProfileData?,
         realName: String,
         history: List<String>,
-        platformHint: String = ""
+        platformHint: String = "",
+        validationErrors: List<String> = emptyList()
     ): String = buildString {
+        if (validationErrors.isNotEmpty()) {
+            appendLine("=== FIX THESE VALIDATION ERRORS FIRST ===")
+            validationErrors.forEach { appendLine("- $it") }
+            appendLine("Fill or correct the missing/invalid required field(s) before clicking Next/Continue again.")
+            appendLine()
+        }
         appendLine("Step $step of $maxSteps. Decide the next ordered actions for applying to:")
         appendLine("Job: ${job.title} @ ${job.company} (${job.location})")
         appendLine("Portal: ${job.source}")
@@ -366,6 +401,88 @@ class SmartApplyAgent(
                 "your application was sent",
                 "successfully applied"
             ).any { it in lower }
+        }
+
+        /**
+         * Pure JVM-testable helper returning visible inline validation error strings from a snapshot JSON.
+         */
+        fun extractValidationErrors(snapshotJson: String): List<String> {
+            if (snapshotJson.isBlank()) return emptyList()
+            val parser = Json { ignoreUnknownKeys = true; isLenient = true }
+            return runCatching {
+                val arr = parser.parseToJsonElement(snapshotJson)
+                    .jsonObject["validationErrors"]
+                    ?.jsonArray
+                    ?: return emptyList()
+                arr.mapNotNull { el ->
+                    el.toString().trim().trim('"').takeIf { it.isNotBlank() }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        /**
+         * Pure JVM-testable helper detecting whether a login, CAPTCHA, or OTP wall blocks the page.
+         */
+        fun hasLoginOrCaptchaWall(snapshotJson: String): Boolean {
+            if (snapshotJson.isBlank()) return false
+            val parser = Json { ignoreUnknownKeys = true; isLenient = true }
+            return runCatching {
+                parser.parseToJsonElement(snapshotJson)
+                    .jsonObject["hasLoginOrCaptcha"]
+                    ?.toString()
+                    ?.trim('"')
+                    ?.equals("true", ignoreCase = true) == true
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Pure JVM-testable helper detecting whether a real final Submit button is visible on the page.
+         */
+        fun hasVisibleFinalSubmit(snapshotJson: String): Boolean {
+            if (snapshotJson.isBlank()) return false
+            val parser = Json { ignoreUnknownKeys = true; isLenient = true }
+            return runCatching {
+                parser.parseToJsonElement(snapshotJson)
+                    .jsonObject["hasVisibleFinalSubmit"]
+                    ?.toString()
+                    ?.trim('"')
+                    ?.equals("true", ignoreCase = true) == true
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Pure JVM-testable helper checking if any required input/textarea/select/checkbox
+         * inside `interactiveElements` is still unfilled.
+         */
+        private fun hasUnfilledRequiredFields(snapshotJson: String): Boolean {
+            if (snapshotJson.isBlank()) return false
+            val parser = Json { ignoreUnknownKeys = true; isLenient = true }
+            return runCatching {
+                val items = parser.parseToJsonElement(snapshotJson)
+                    .jsonObject["interactiveElements"]
+                    ?.jsonArray
+                    ?: return false
+                val radioGroups = mutableMapOf<String, Boolean>()
+                for (el in items) {
+                    val obj = el.jsonObject
+                    val required = obj["required"]?.toString()?.trim('"')?.equals("true", ignoreCase = true) == true
+                    if (!required) continue
+                    val tag = obj["tag"]?.toString()?.trim('"')?.lowercase(Locale.US).orEmpty()
+                    val type = obj["type"]?.toString()?.trim('"')?.lowercase(Locale.US).orEmpty()
+                    val checked = obj["checked"]?.toString()?.trim('"')?.equals("true", ignoreCase = true) == true
+                    val value = obj["value"]?.toString()?.trim('"').orEmpty()
+                    when {
+                        type == "file" || type == "button" || type == "submit" || type == "hidden" -> Unit
+                        type == "radio" -> {
+                            val group = obj["label"]?.toString()?.trim('"').orEmpty().ifBlank { "radio" }
+                            radioGroups[group] = (radioGroups[group] == true) || checked
+                        }
+                        type == "checkbox" -> if (!checked) return true
+                        tag == "input" || tag == "textarea" || tag == "select" -> if (value.isBlank()) return true
+                    }
+                }
+                radioGroups.values.any { !it }
+            }.getOrDefault(false)
         }
 
         /**

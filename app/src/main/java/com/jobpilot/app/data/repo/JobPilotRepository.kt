@@ -6,6 +6,7 @@ import com.jobpilot.app.data.db.ChatMessageEntity
 import com.jobpilot.app.data.db.JobEntity
 import com.jobpilot.app.data.db.JobPilotDatabase
 import com.jobpilot.app.data.db.KeywordBenchmarkCacheEntity
+import com.jobpilot.app.data.db.PlatformAlertEntity
 import com.jobpilot.app.data.db.ReferralEntity
 import com.jobpilot.app.data.db.ResumeProfileEntity
 import com.jobpilot.app.data.model.ApplicantProfile
@@ -59,6 +60,7 @@ class JobPilotRepository(
     private val chatDao = database.chatDao()
     private val resumeProfileDao = database.resumeProfileDao()
     private val benchmarkDao = database.keywordBenchmarkDao()
+    private val platformAlertDao = database.platformAlertDao()
 
     val settings: Flow<UserSettings> = preferences.settings
     val keyVaultStatus: StateFlow<KeyVaultStatus> = keyVault.status
@@ -671,6 +673,40 @@ class JobPilotRepository(
         Dispatchers.IO
     ) {
         referralDao.updateReplyStatus(referralId, replyStatus)
+    }
+
+    suspend fun updateReferralReply(
+        referralId: Long,
+        replyStatus: String,
+        replySnippet: String,
+        replyUpdatedAt: Long = System.currentTimeMillis()
+    ) = withContext(Dispatchers.IO) {
+        referralDao.updateReplyStatusAndSnippet(
+            id = referralId,
+            replyStatus = replyStatus,
+            replySnippet = replySnippet.take(500),
+            replyUpdatedAt = replyUpdatedAt
+        )
+    }
+
+    suspend fun getSentApplicationsForTracking(): List<ApplicationEntity> = withContext(Dispatchers.IO) {
+        applicationDao.getSentApplicationsForTracking()
+    }
+
+    // ---- Platform Alerts CRUD ----
+
+    val platformAlerts: Flow<List<PlatformAlertEntity>> = platformAlertDao.observeRecent()
+
+    suspend fun insertPlatformAlertIfNew(alert: PlatformAlertEntity): Boolean = withContext(Dispatchers.IO) {
+        if (alert.externalId.isNotBlank() && platformAlertDao.existsByExternalId(alert.externalId)) {
+            return@withContext false
+        }
+        platformAlertDao.insert(alert)
+        true
+    }
+
+    suspend fun getRecentPlatformAlerts(limit: Int = 50): List<PlatformAlertEntity> = withContext(Dispatchers.IO) {
+        platformAlertDao.getRecent(limit)
     }
 
     suspend fun getRepliedReferrals(): List<ReferralEntity> = withContext(Dispatchers.IO) {

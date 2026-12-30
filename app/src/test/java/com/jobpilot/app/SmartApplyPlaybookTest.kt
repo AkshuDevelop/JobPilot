@@ -53,9 +53,9 @@ class SmartApplyPlaybookTest {
     }
 
     @Test
-    fun systemPromptFor_returnsEmptyForUnknown() {
+    fun systemPromptFor_returnsGenericGuidanceForUnknown() {
         val hint = SmartApplyPlaybook.systemPromptFor("https://example.com/xyz")
-        assertTrue(hint.isEmpty())
+        assertTrue(hint.isNotBlank())
     }
 
     @Test

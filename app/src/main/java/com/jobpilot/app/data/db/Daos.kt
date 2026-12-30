@@ -85,6 +85,9 @@ interface ApplicationDao {
     @Query("SELECT * FROM applications WHERE stage = :stage ORDER BY updatedAt DESC")
     fun observeByStage(stage: String): Flow<List<ApplicationEntity>>
 
+    @Query("SELECT * FROM applications WHERE stage = 'SENT' ORDER BY updatedAt DESC")
+    suspend fun getSentApplicationsForTracking(): List<ApplicationEntity>
+
     @Query("SELECT * FROM applications WHERE jobId = :jobId LIMIT 1")
     fun observeByJobId(jobId: Long): Flow<ApplicationEntity?>
 
@@ -161,6 +164,14 @@ interface ReferralDao {
     @Query("UPDATE referrals SET replyStatus = :replyStatus WHERE id = :id")
     suspend fun updateReplyStatus(id: Long, replyStatus: String)
 
+    @Query("UPDATE referrals SET replyStatus = :replyStatus, replySnippet = :replySnippet, replyUpdatedAt = :replyUpdatedAt WHERE id = :id")
+    suspend fun updateReplyStatusAndSnippet(
+        id: Long,
+        replyStatus: String,
+        replySnippet: String,
+        replyUpdatedAt: Long = System.currentTimeMillis()
+    )
+
     @Query("SELECT * FROM referrals WHERE replyStatus IN ('REPLIED', 'REPLIED_IN_SPAM') ORDER BY createdAt DESC")
     suspend fun getRepliedReferrals(): List<ReferralEntity>
 
@@ -219,4 +230,28 @@ interface KeywordBenchmarkDao {
 
     @Query("DELETE FROM keyword_benchmark_cache WHERE cachedAt < :minTimestamp")
     suspend fun pruneExpired(minTimestamp: Long)
+}
+
+@Dao
+interface PlatformAlertDao {
+    @Query("SELECT * FROM platform_alerts ORDER BY receivedAt DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 50): Flow<List<PlatformAlertEntity>>
+
+    @Query("SELECT * FROM platform_alerts WHERE isRead = 0 ORDER BY receivedAt DESC")
+    fun observeUnread(): Flow<List<PlatformAlertEntity>>
+
+    @Query("SELECT * FROM platform_alerts ORDER BY receivedAt DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 50): List<PlatformAlertEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM platform_alerts WHERE externalId = :externalId AND externalId != '')")
+    suspend fun existsByExternalId(externalId: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(alert: PlatformAlertEntity): Long
+
+    @Query("UPDATE platform_alerts SET isRead = 1")
+    suspend fun markAllRead()
+
+    @Query("DELETE FROM platform_alerts WHERE receivedAt < :minTimestamp")
+    suspend fun pruneOlderThan(minTimestamp: Long)
 }

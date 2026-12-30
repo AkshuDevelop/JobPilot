@@ -20,8 +20,9 @@ import java.io.IOException
 import java.security.MessageDigest
 
 /**
- * Manages Gmail OAuth sign-in using strictly the `gmail.send` scope ONLY.
- * No inbox read, delete, or modify permissions are ever requested.
+ * Manages Gmail OAuth sign-in using `gmail.send` and `gmail.readonly` scopes.
+ * `gmail.send` powers outreach sending; `gmail.readonly` enables local reply and
+ * platform alert tracking (Inbox + Spam). No delete or modify permissions are requested.
  */
 @Suppress("DEPRECATION")
 class GmailAuthManager(
@@ -29,11 +30,12 @@ class GmailAuthManager(
     private val keyVault: SecureKeyVault
 ) {
     private val sendScope = Scope(GMAIL_SEND_SCOPE)
+    private val readonlyScope = Scope(GMAIL_READONLY_SCOPE)
 
     private fun buildClient(): GoogleSignInClient {
         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
-            .requestScopes(sendScope)
+            .requestScopes(sendScope, readonlyScope)
             .build()
         return GoogleSignIn.getClient(context, gso)
     }
@@ -100,6 +102,52 @@ class GmailAuthManager(
     }
 
     /**
+     * Returns true when the currently signed-in Google account has granted `gmail.readonly`.
+     */
+    fun hasReadonlyScopeGranted(): Boolean {
+        val account = runCatching { GoogleSignIn.getLastSignedInAccount(context) }.getOrNull()
+            ?: return false
+        return runCatching { GoogleSignIn.hasPermissions(account, readonlyScope) }.getOrDefault(false)
+    }
+
+    /**
+     * Fetches an OAuth2 access token scoped strictly to `gmail.readonly` on `Dispatchers.IO`.
+     * Returns actionable re-authorization guidance when the scope has not been granted.
+     */
+    suspend fun fetchReadonlyAccessToken(): Result<String> = withContext(Dispatchers.IO) {
+        val signedIn = GoogleSignIn.getLastSignedInAccount(context)
+        val account = signedIn?.account
+            ?: return@withContext Result.failure(
+                IllegalStateException("Gmail is not connected. Connect your account in Profile -> BYO Engine -> Gmail OAuth to enable reply tracking.")
+            )
+
+        if (!GoogleSignIn.hasPermissions(signedIn, readonlyScope)) {
+            return@withContext Result.failure(
+                IllegalStateException("Gmail readonly permission is not granted yet. Disconnect and reconnect Gmail in Profile -> BYO Engine -> Gmail OAuth to enable reply and platform alert tracking.")
+            )
+        }
+
+        try {
+            val token = GoogleAuthUtil.getToken(context, account, "oauth2:$GMAIL_READONLY_SCOPE")
+            if (token.isNullOrBlank()) {
+                Result.failure(IOException("Received empty readonly OAuth token from Google. Reconnect Gmail in Profile and retry."))
+            } else {
+                Result.success(token)
+            }
+        } catch (e: UserRecoverableAuthException) {
+            Result.failure(
+                IOException("Gmail readonly permission needs re-authorization. Disconnect and reconnect Gmail in Profile -> BYO Engine -> Gmail OAuth.", e)
+            )
+        } catch (e: GoogleAuthException) {
+            Result.failure(
+                IOException("Google Auth readonly error: ${e.message ?: "reconnect Gmail in Profile and verify Gmail API is enabled"}", e)
+            )
+        } catch (e: IOException) {
+            Result.failure(IOException("Network error acquiring Gmail readonly token: ${e.message}", e))
+        }
+    }
+
+    /**
      * Computes this APK's live signing certificate SHA-1 fingerprint (colon-separated uppercase hex)
      * so users can copy the exact value into Google Cloud Console for Android OAuth setup.
      */
@@ -127,5 +175,6 @@ class GmailAuthManager(
 
     companion object {
         const val GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+        const val GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
     }
 }

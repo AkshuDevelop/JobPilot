@@ -48,11 +48,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -130,8 +132,28 @@ fun HomeScreen(
         jobs.count { it.job.validityStatus.equals(JobValidityStatus.VERIFIED.name, ignoreCase = true) }
     }
 
-    val filteredJobs = remember(jobs, searchQuery, selectedSegment, settings.country, settings.preferredLocations, settings.expandNearbyCities, settings.includeRemote, settings.enabledSources, filterState) {
+    var debouncedSearchQuery by remember { mutableStateOf("") }
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isBlank()) {
+            debouncedSearchQuery = ""
+        } else {
+            delay(120L)
+            debouncedSearchQuery = searchQuery
+        }
+    }
+
+    val gateFilteredJobs = remember(
+        jobs,
+        selectedSegment,
+        settings.country,
+        settings.preferredLocations,
+        settings.expandNearbyCities,
+        settings.includeRemote,
+        settings.enabledSources,
+        filterState
+    ) {
         val preferredList = LocationClusterHelper.parseLocationList(settings.preferredLocations)
+        val lowerEnabled = settings.enabledSources.map { it.lowercase() }
         val base = jobs.filter { item ->
             val job = item.job
             val text = "${job.title} ${job.description}".lowercase()
@@ -142,11 +164,8 @@ fun HomeScreen(
                 2 -> job.validityStatus.equals(JobValidityStatus.VERIFIED.name, ignoreCase = true)
                 else -> true
             }
-            val matchesQuery = searchQuery.isBlank() ||
-                job.title.contains(searchQuery, ignoreCase = true) ||
-                job.company.contains(searchQuery, ignoreCase = true) ||
-                job.location.contains(searchQuery, ignoreCase = true) ||
-                job.source.contains(searchQuery, ignoreCase = true)
+            if (!matchesSegment) return@filter false
+
             val matchesLocation = if (selectedSegment == 1) {
                 true
             } else {
@@ -162,6 +181,8 @@ fun HomeScreen(
                     expandNearby = settings.expandNearbyCities
                 ).passed
             }
+            if (!matchesLocation) return@filter false
+
             val matchesDomain = if (filterState.selectedDomains.isEmpty()) {
                 true
             } else {
@@ -184,6 +205,8 @@ fun HomeScreen(
                     }
                 }
             }
+            if (!matchesDomain) return@filter false
+
             val matchesJobType = if (filterState.selectedJobTypes.isEmpty()) {
                 true
             } else {
@@ -197,6 +220,8 @@ fun HomeScreen(
                     }
                 }
             }
+            if (!matchesJobType) return@filter false
+
             val matchesSeniority = if (filterState.selectedSeniorities.isEmpty()) {
                 true
             } else {
@@ -218,14 +243,14 @@ fun HomeScreen(
                     }
                 }
             }
-            val matchesSource = if (settings.enabledSources.isEmpty()) {
+            if (!matchesSeniority) return@filter false
+
+            if (lowerEnabled.isEmpty()) {
                 true
             } else {
-                val lowerEnabled = settings.enabledSources.map { it.lowercase() }
                 lowerEnabled.any { enabled -> src.contains(enabled) } ||
                     src.contains("manual") || src.contains("paste") || src.contains("web")
             }
-            matchesSegment && matchesQuery && matchesLocation && matchesDomain && matchesJobType && matchesSeniority && matchesSource
         }
 
         when (filterState.sortBy) {
@@ -240,6 +265,21 @@ fun HomeScreen(
                 }.thenByDescending { it.job.matchScore }
             )
             else -> base.sortedByDescending { it.job.matchScore }
+        }
+    }
+
+    val filteredJobs = remember(gateFilteredJobs, debouncedSearchQuery) {
+        val query = debouncedSearchQuery.trim()
+        if (query.isEmpty()) {
+            gateFilteredJobs
+        } else {
+            gateFilteredJobs.filter { item ->
+                val job = item.job
+                job.title.contains(query, ignoreCase = true) ||
+                    job.company.contains(query, ignoreCase = true) ||
+                    job.location.contains(query, ignoreCase = true) ||
+                    job.source.contains(query, ignoreCase = true)
+            }
         }
     }
 

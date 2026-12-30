@@ -384,11 +384,12 @@ class SmartApplyController {
 
     /**
      * Captures a compact interactive DOM snapshot (`{url, title, pageHash, hasVisibleNextOrApply,
-     * visibleTextSnippet, formHtmlSummary, interactiveElements}`) and assigns stable `data-jp-idx`
-     * attributes so [SmartApplyAgent] can understand the full page and click/fill/select accurately.
+     * hasLoginOrCaptcha, hasVisibleFinalSubmit, validationErrors, visibleTextSnippet,
+     * formHtmlSummary, interactiveElements}`) and assigns stable `data-jp-idx` attributes so
+     * [SmartApplyAgent] can understand the full page and click/fill/select accurately.
      */
     suspend fun capturePageSnapshot(): String {
-        val wv = webView ?: return """{"url":"","title":"","pageHash":"","hasVisibleNextOrApply":false,"visibleTextSnippet":"","formHtmlSummary":"","interactiveElements":[]}"""
+        val wv = webView ?: return """{"url":"","title":"","pageHash":"","hasVisibleNextOrApply":false,"hasLoginOrCaptcha":false,"hasVisibleFinalSubmit":false,"validationErrors":[],"visibleTextSnippet":"","formHtmlSummary":"","interactiveElements":[]}"""
         return suspendCancellableCoroutine { cont ->
             safeEvalJs(wv, CAPTURE_SNAPSHOT_JS) { raw ->
                 val decoded = if (raw != null && raw.startsWith("\"")) {
@@ -403,22 +404,28 @@ class SmartApplyController {
 
     /**
      * Actively waits after clicking a button (`Apply`, `Easy Apply`, `Next`, `Continue`, `Review`)
-     * until the URL or visible DOM/modal changes (or [timeoutMs] expires).
+     * until the URL, visible DOM/modal, or inline validation errors change (or [timeoutMs] expires).
      */
     suspend fun waitForPageChange(
         previousHash: String,
         previousUrl: String,
-        timeoutMs: Long = 7500L
+        timeoutMs: Long = 7500L,
+        previousValidationErrors: List<String> = emptyList()
     ): Boolean {
         val started = System.currentTimeMillis()
         // Initial short yield so JS click handlers can fire & start navigation/modal animation.
         delay(550L)
         while (System.currentTimeMillis() - started < timeoutMs) {
             val snap = capturePageSnapshot()
-            val curHash = runCatching { JSONObject(snap).optString("pageHash", "") }.getOrDefault("")
-            val curUrl = runCatching { JSONObject(snap).optString("url", "") }.getOrDefault("")
+            val obj = runCatching { JSONObject(snap) }.getOrNull()
+            val curHash = obj?.optString("pageHash", "").orEmpty()
+            val curUrl = obj?.optString("url", "").orEmpty()
+            val curErrors = obj?.optJSONArray("validationErrors")?.let { arr ->
+                List(arr.length()) { i -> arr.optString(i).trim() }.filter { it.isNotBlank() }
+            }.orEmpty()
             if ((curUrl.isNotBlank() && curUrl != previousUrl) ||
-                (curHash.isNotBlank() && curHash != previousHash)
+                (curHash.isNotBlank() && curHash != previousHash) ||
+                (curErrors.isNotEmpty() && curErrors != previousValidationErrors)
             ) {
                 delay(450L)
                 return true
@@ -937,6 +944,79 @@ class SmartApplyController {
                 (it.tag === 'button' || it.tag === 'a' || it.role === 'button') &&
                 nextOrApplyPattern.test((it.text || '') + ' ' + (it.label || ''))
               );
+              const isVis = (el) => {
+                if (!el) return false;
+                const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+                return r.width > 0 && r.height > 0;
+              };
+              const validationErrors = [];
+              const seenErr = new Set();
+              const addErr = (raw) => {
+                if (validationErrors.length >= 8) return;
+                const clean = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+                if (clean && !seenErr.has(clean)) {
+                  seenErr.add(clean);
+                  validationErrors.push(clean);
+                }
+              };
+              const errEls = [];
+              collectRoots(document, '[role="alert"], .error, .invalid-feedback, .artdeco-inline-feedback--error', errEls);
+              for (const errEl of errEls) {
+                if (validationErrors.length >= 8) break;
+                if (!isVis(errEl)) continue;
+                addErr(errEl.innerText || errEl.textContent);
+              }
+              const invalidEls = [];
+              collectRoots(document, '[aria-invalid="true"]', invalidEls);
+              for (const inv of invalidEls) {
+                if (validationErrors.length >= 8) break;
+                if (!isVis(inv)) continue;
+                const msgId = (inv.getAttribute && (inv.getAttribute('aria-errormessage') || inv.getAttribute('aria-describedby'))) || '';
+                let foundMsg = '';
+                if (msgId) {
+                  for (const id of msgId.split(/\s+/)) {
+                    const node = document.getElementById(id);
+                    if (node && isVis(node)) {
+                      const t = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+                      if (t) { foundMsg = t; break; }
+                    }
+                  }
+                }
+                if (!foundMsg && inv.closest) {
+                  const wrap = inv.closest('.form-group, .fb-dash-form-element, [role="listitem"], fieldset, div');
+                  if (wrap) {
+                    const nearby = wrap.querySelector('[role="alert"], .error, .invalid-feedback, .artdeco-inline-feedback--error, small');
+                    if (nearby && isVis(nearby)) foundMsg = nearby.innerText || nearby.textContent || '';
+                  }
+                }
+                if (foundMsg) {
+                  addErr(foundMsg);
+                } else {
+                  const fldName = (inv.getAttribute && (inv.getAttribute('aria-label') || inv.getAttribute('placeholder'))) || inv.name || 'Required field';
+                  addErr('Invalid field: ' + fldName);
+                }
+              }
+              const authEls = [];
+              collectRoots(document, 'input[type="password"], input[autocomplete="one-time-code"], input[name*="otp" i], input[id*="otp" i], input[placeholder*="otp" i], input[placeholder*="verification code" i], input[aria-label*="one-time" i]', authEls);
+              const captchaEls = [];
+              collectRoots(document, 'iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], iframe[title*="recaptcha" i], iframe[title*="hcaptcha" i], iframe[title*="challenge" i], .g-recaptcha, .h-captcha, .cf-turnstile', captchaEls);
+              const hasLoginOrCaptcha = authEls.some(e => !e.disabled && isVis(e)) || captchaEls.some(e => {
+                if (!isVis(e)) return false;
+                const r = e.getBoundingClientRect ? e.getBoundingClientRect() : { width: 0, height: 0 };
+                return r.width >= 20 && r.height >= 20;
+              });
+              const finalSubmitPattern = /\b(submit application|submit|send application)\b/i;
+              const submitBtns = [];
+              collectRoots(document, 'button, input[type="submit"], [role="button"]', submitBtns);
+              const hasVisibleFinalSubmit = submitBtns.some(b => {
+                if (b.disabled || (b.getAttribute && b.getAttribute('aria-disabled') === 'true')) return false;
+                if (!isVis(b)) return false;
+                const r = b.getBoundingClientRect ? b.getBoundingClientRect() : { width: 0, height: 0 };
+                const txt = (b.innerText || b.value || (b.getAttribute && b.getAttribute('aria-label')) || '').replace(/\s+/g, ' ').trim();
+                return r.width >= 24 && r.height >= 20 && finalSubmitPattern.test(txt);
+              });
               const rootContainer = document.querySelector('[role="dialog"], .artdeco-modal, .jobs-easy-apply-modal, [aria-modal="true"], form, main') || document.body;
               let formHtmlSummary = '';
               try {
@@ -958,6 +1038,9 @@ class SmartApplyController {
                 title: document.title || '',
                 pageHash: pageHash,
                 hasVisibleNextOrApply: hasVisibleNextOrApply,
+                hasLoginOrCaptcha: hasLoginOrCaptcha,
+                hasVisibleFinalSubmit: hasVisibleFinalSubmit,
+                validationErrors: validationErrors,
                 visibleTextSnippet: snippet,
                 formHtmlSummary: formHtmlSummary,
                 interactiveElements: items
